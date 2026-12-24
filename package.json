@@ -1,6 +1,6 @@
 {
   "name": "ts-java-rules",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Java-style TypeScript rules for explicit types, checked exceptions and optional fields",
   "license": "MIT",
   "repository": {
@@ -16,6 +16,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./eslint": {
+      "types": "./dist/eslint.d.ts",
+      "import": "./dist/eslint.js"
     }
   },
   "scripts": {
@@ -23,7 +27,9 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@bloodyowl/boxed": "3.5.0"
+    "@bloodyowl/boxed": "3.5.0",
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "eslint-plugin-unicorn": "74.0.0"
   },
   "peerDependencies": {
     "eslint": "^10.10.0",

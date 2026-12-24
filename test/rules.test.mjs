@@ -36,6 +36,13 @@ test('the sample resolves the real Option declarations', () => {
   )
 })
 
+test('shared ESLint plugins expose registered rules', async () => {
+  const { unicorn, eslintComments } = await import('ts-java-rules/eslint')
+  for (const plugin of [unicorn, eslintComments]) {
+    assert.ok(Object.keys(plugin.rules).length > 0)
+  }
+})
+
 test('checked calls propagate, wider contracts cover them and specific branches come first', () => {
   const checker = new CheckedExceptionRules(program, { symbol: rootSymbol })
   const diagnostics = checker.check(file)

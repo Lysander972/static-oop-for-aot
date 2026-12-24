@@ -1,6 +1,6 @@
 # ts-java-rules
 
-Java-style checks for TypeScript projects. MIT licensed, ESM, built and tested with TypeScript 6.0.3, ESLint 10.10 and Node 24. Includes TypeScript sources and declarations. The only direct runtime dependency is `@bloodyowl/boxed`. Diagnostics are in Simplified Chinese and start with a rule ID, severity, file path and one-based line and column. Use `Diagnostic.format` for CLI output.
+Java-style checks for TypeScript projects. MIT licensed, ESM, built and tested with TypeScript 6.0.3, ESLint 10.10 and Node 24. Includes TypeScript sources and declarations. The rule engine uses `@bloodyowl/boxed` for optional values.
 
 ```sh
 npm install --save-dev ts-java-rules typescript eslint typescript-eslint
@@ -71,3 +71,7 @@ GitHub Actions in `publish.yml` builds, tests and packages every main push and p
 A version tag such as `v0.1.1` publishes the verified tarball through npm Trusted Publishing.
 The tag must match `package.json`. Configure the npm trusted publisher for
 `Lysander972/ts-java-rules` and workflow `publish.yml`. No npm token is stored in CI.
+
+## ESLint plugins
+
+Import `unicorn`, `eslintComments` from `ts-java-rules/eslint` to register the shared plugins in flat config. The rules package pins the plugin versions. Loading the TypeScript checks alone does not load these plugins. The consumer supplies ESLint, TypeScript and typescript-eslint.
