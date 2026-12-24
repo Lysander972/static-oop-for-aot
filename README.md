@@ -64,3 +64,10 @@ export function check(program, sources, exceptionRootSymbol) {
 * `FieldPresence.check` reports optional fields whose observed writes are all provably present. Include all writers in the input. It recognizes Boxed Option by default. Supply an `OptionContract` for a different Some/None declaration and its constructors. The rule does not perform whole-program reachability analysis.
 
 See [the sample](test/sample.ts) and [behavior tests](test/rules.test.mjs). To develop, run `npm ci`, `npm run build` and `npm test`.
+
+## Releases
+
+GitHub Actions in `publish.yml` builds, tests and packages every main push and pull request.
+A version tag such as `v0.1.1` publishes the verified tarball through npm Trusted Publishing.
+The tag must match `package.json`. Configure the npm trusted publisher for
+`Lysander972/ts-java-rules` and workflow `publish.yml`. No npm token is stored in CI.
