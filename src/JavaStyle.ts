@@ -1,0 +1,169 @@
+import type { Linter } from 'eslint'
+
+export interface RestrictedSelector {
+  readonly selector: string
+  readonly message: string
+}
+
+export class JavaStyle {
+  private constructor() {}
+
+  public static readonly rules: Linter.RulesRecord = {
+    'no-var': 'error',
+    'no-param-reassign': ['error', { props: true }],
+    '@typescript-eslint/prefer-readonly': 'error',
+    '@typescript-eslint/no-unused-vars': 'off',
+    'no-unsafe-finally': 'error',
+    'no-implicit-coercion': ['error', { boolean: false }],
+    '@typescript-eslint/require-array-sort-compare': 'error',
+    '@typescript-eslint/switch-exhaustiveness-check': 'error',
+    '@typescript-eslint/no-unsafe-type-assertion': 'error',
+    '@typescript-eslint/ban-ts-comment': [
+      'error',
+      { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true },
+    ],
+    '@typescript-eslint/explicit-member-accessibility': ['error', { accessibility: 'explicit' }],
+    '@typescript-eslint/explicit-function-return-type': [
+      'error',
+      { allowExpressions: false, allowTypedFunctionExpressions: false },
+    ],
+    '@typescript-eslint/typedef': [
+      'error',
+      {
+        parameter: true,
+        arrowParameter: true,
+        memberVariableDeclaration: true,
+        variableDeclaration: true,
+        arrayDestructuring: true,
+        objectDestructuring: true,
+      },
+    ],
+    '@typescript-eslint/no-extraneous-class': ['error', { allowStaticOnly: true }],
+    '@typescript-eslint/no-invalid-void-type': ['error', { allowAsThisParameter: true }],
+    '@typescript-eslint/strict-boolean-expressions': [
+      'error',
+      {
+        allowAny: false,
+        allowString: false,
+        allowNumber: false,
+        allowNullableObject: false,
+        allowNullableBoolean: false,
+        allowNullableString: false,
+        allowNullableNumber: false,
+      },
+    ],
+    '@typescript-eslint/no-unnecessary-condition': 'error',
+    '@typescript-eslint/no-non-null-assertion': 'error',
+  }
+
+  public static catchRules(
+    errorClassNames: readonly { name: string; argumentPosition: number }[] = [],
+  ): Linter.RulesRecord {
+    return {
+      'no-empty': ['error', { allowEmptyCatch: false }],
+      'no-useless-catch': 'error',
+      'preserve-caught-error': [
+        'error',
+        {
+          requireCatchParameter: true,
+          ...(errorClassNames.length ? { errorClassNames } : {}),
+        },
+      ],
+    }
+  }
+
+  public static syntax(topLevelExceptions: string = '', exportExceptions: string = '') {
+    const bareErrors: readonly string[] = [
+      'Error',
+      'AggregateError',
+      'EvalError',
+      'RangeError',
+      'ReferenceError',
+      'SyntaxError',
+      'TypeError',
+      'URIError',
+    ]
+    const exportedDeclarations: RestrictedSelector = {
+      selector:
+        'ExportNamedDeclaration:not([declaration.type="ClassDeclaration"]):not([declaration.type="TSInterfaceDeclaration"]):not([declaration.type="TSEnumDeclaration"]):not([declaration.type="TSTypeAliasDeclaration"])' +
+        exportExceptions,
+      message: '直接导出 class、interface、enum 或 type 别名。',
+    }
+    const standaloneFunction: RestrictedSelector = {
+      selector: 'FunctionDeclaration',
+      message: '函数行为放入类方法。',
+    }
+    const typeAssertion: RestrictedSelector = {
+      selector: 'TSAsExpression',
+      message: '禁止 as 断言；用显式类型、schema 收窄或受检工厂表达。',
+    }
+    const restrictedSyntax: ['error', ...object[]] = [
+      'error',
+      typeAssertion,
+      {
+        selector: 'TSTypePredicate',
+        message: '禁止类型谓词 is；类型判断使用 instanceof 或结构化解析。',
+      },
+      {
+        selector: 'Identifier[optional=true]',
+        message: '禁止可选形参；缺省语义经 Option 或显式重载表达。',
+      },
+      {
+        selector: 'TSPropertySignature[optional=true], TSMethodSignature[optional=true]',
+        message: '禁止可选成员；可空语义经 Option 字段表达。',
+      },
+      {
+        selector: 'TSUndefinedKeyword',
+        message: '类型注解禁止 undefined；可空语义经 Option 包装表达。',
+      },
+      {
+        selector:
+          'PropertyDefinition[accessibility!="private"][readonly!=true], TSParameterProperty[accessibility!="private"][readonly!=true]',
+        message: '可变状态必须私有；对外字段必须只读。',
+      },
+      {
+        selector:
+          ':matches(FunctionExpression, ArrowFunctionExpression, TSMethodSignature, TSFunctionType) > Identifier.params > TSTypeAnnotation > TSArrayType',
+        message: '数组输入必须使用 readonly 数组。',
+      },
+      {
+        selector:
+          ':matches(FunctionExpression, ArrowFunctionExpression, TSMethodSignature, TSFunctionType) > Identifier.params > TSTypeAnnotation > TSTypeReference' +
+          JavaStyle.attributes(['typeName.name'], ['Array', 'Map', 'Set']),
+        message: '集合输入必须使用 ReadonlyArray、ReadonlyMap 或 ReadonlySet。',
+      },
+      {
+        selector:
+          'Program > :not(ImportDeclaration):not(ClassDeclaration):not(TSInterfaceDeclaration):not(TSEnumDeclaration):not(TSTypeAliasDeclaration):not(ExportNamedDeclaration)' +
+          topLevelExceptions,
+        message: '顶层只允许 import、class、interface、enum、type 别名。',
+      },
+      exportedDeclarations,
+      standaloneFunction,
+    ]
+    const namedFailure: object = {
+      selector: [
+        ':matches(NewExpression, CallExpression)' +
+          JavaStyle.attributes(['callee.name'], bareErrors),
+        'MemberExpression' +
+          JavaStyle.attributes(['object.name'], ['globalThis', 'global', 'window', 'self']) +
+          JavaStyle.attributes(['property.name', 'property.value'], bareErrors),
+        'VariableDeclarator' + JavaStyle.attributes(['init.name'], bareErrors),
+      ].join(', '),
+      message: '使用可按类型或代码识别的具名异常，并将诊断信息、上下文及原始原因分字段保存。',
+    }
+    return { typeAssertion, exportedDeclarations, restrictedSyntax, namedFailure }
+  }
+
+  public static attributes(paths: readonly string[], names: readonly string[]): string {
+    return (
+      ':matches(' +
+      paths
+        .flatMap((path: string): string[] =>
+          names.map((name: string): string => `[${path}=${JSON.stringify(name)}]`),
+        )
+        .join(', ') +
+      ')'
+    )
+  }
+}

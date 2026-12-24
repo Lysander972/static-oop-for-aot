@@ -1,0 +1,43 @@
+{
+  "name": "ts-java-rules",
+  "version": "0.1.0",
+  "description": "Java-style TypeScript rules for explicit types, checked exceptions and optional fields",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lysander972/ts-java-rules.git"
+  },
+  "type": "module",
+  "files": [
+    "dist",
+    "src"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@bloodyowl/boxed": "3.5.0"
+  },
+  "peerDependencies": {
+    "eslint": "^10.10.0",
+    "typescript": "^6.0.3"
+  },
+  "devDependencies": {
+    "prettier": "3.8.1",
+    "@types/node": "24.10.1",
+    "typescript": "6.0.3",
+    "eslint": "10.10.0",
+    "typescript-eslint": "8.69.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  }
+}

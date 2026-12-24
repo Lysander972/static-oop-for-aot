@@ -1,0 +1,67 @@
+# ts-java-rules
+
+Java-style checks for TypeScript projects. MIT licensed, ESM, built and tested with TypeScript 6.0.3, ESLint 10.10 and Node 24. Includes TypeScript sources and declarations. The only direct runtime dependency is `@bloodyowl/boxed`. Diagnostics are in Simplified Chinese and start with a rule ID, severity, file path and one-based line and column. Use `Diagnostic.format` for CLI output.
+
+```sh
+npm install --save-dev ts-java-rules typescript eslint typescript-eslint
+```
+
+## ESLint flat config
+
+```js
+import tseslint from 'typescript-eslint'
+import { JavaStyle } from 'ts-java-rules'
+
+const { restrictedSyntax, namedFailure } = JavaStyle.syntax()
+export default [
+  ...tseslint.configs.strictTypeChecked,
+  {
+    files: ['**/*.ts'],
+    languageOptions: { parserOptions: { projectService: true } },
+    rules: {
+      ...JavaStyle.rules,
+      ...JavaStyle.catchRules(),
+      'no-restricted-syntax': [...restrictedSyntax, namedFailure],
+    },
+  },
+]
+```
+
+This enforces explicit annotations and accessibility, private mutable state, read-only collection inputs, strict booleans, no non-null assertions or optional members, named errors and cause preservation. Pass custom error constructors and their options argument positions to `catchRules`. Hosts can supply additional top-level and named-export exclusion selectors to `syntax`.
+
+## Compiler checks
+
+Run these separately from ESLint. Reuse a strict TypeScript Program. Pass only the application files you want analyzed. Include the root class in that Program and give it a private brand so unrelated errors are distinct.
+
+```js
+import ts from 'typescript'
+import { CheckedExceptionRules, FieldPresence, StaticRules, StyleRule, TypeRules } from 'ts-java-rules'
+
+export function check(program, sources, exceptionFile) {
+  const exceptions = new CheckedExceptionRules(program, {
+    fileName: exceptionFile, className: 'DomainError',
+  })
+  const findings = []
+  for (const source of sources) {
+    const report = diagnostic => findings.push(diagnostic)
+    const visit = node => {
+      TypeRules.checkNode(node, report, () => false)
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    for (const rule of [StyleRule.Union, StyleRule.Unknown, StyleRule.Catch])
+      findings.push(...StaticRules.check(source, '', rule))
+    findings.push(...exceptions.check(source))
+  }
+  findings.push(...FieldPresence.check(program, sources))
+  return findings
+}
+```
+
+* `FallbackRule.check(source)` checks that each nullish default has a reason on its owning declaration. `AccessRules.listSubscripts(program, source)` checks numeric access against actual list types.
+* `TypeRules.checkNode` checks class identity, opaque dictionaries, type aliases, any and dynamic type computation. Its third argument marks exempt dictionary declarations.
+* `StaticRules.check` compares declaration identities and occurrence counts against previous source text. Pass an empty string for strict checking. The optional boundary factory supplies external-input ranges and a host predicate for `StyleRule.Runtime`.
+* `CheckedExceptionRules` follows declared JSDoc `@throws {ReadError}` contracts across TypeScript call signatures and checks direct throws, narrower branches first, coverage and final rethrow. It checks the selected exception hierarchy. Use `StyleRule.Catch` alongside it for explicit unknown bindings and syntax.
+* `FieldPresence.check` reports optional fields whose observed writes are all provably present. Include all writers in the input. It recognizes Boxed Option by default. Supply an `OptionContract` for a different Some/None declaration and its constructors. The rule does not perform whole-program reachability analysis.
+
+See [the sample](test/sample.ts) and [behavior tests](test/rules.test.mjs). To develop, run `npm ci`, `npm run build` and `npm test`.
