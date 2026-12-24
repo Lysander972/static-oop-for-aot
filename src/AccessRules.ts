@@ -1,36 +1,9 @@
 import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 import { StaticRules } from './StaticRules.js'
-import { Diagnostic } from './Diagnostic.js'
-import type { Rule } from 'eslint'
 
 export class AccessRules {
   private constructor() {}
-  public static readonly listSubscript: Rule.RuleModule = {
-    meta: {
-      type: 'problem',
-      docs: { description: 'Restrict numeric subscript access to list types.' },
-      schema: [],
-      messages: { numericIndex: 'Numeric subscript access requires a list type.' },
-    },
-    create(context: Rule.RuleContext): Rule.RuleListener {
-      const program = context.sourceCode.parserServices?.program
-      if (!program) throw new TypeError('Typed ESLint parser services are required.')
-      const source = program.getSourceFile(context.filename)
-      if (!source)
-        throw new TypeError('The current source is missing from the TypeScript program.')
-      return {
-        Program(): void {
-          for (const issue of AccessRules.listSubscripts(program, source)) {
-            context.report({
-              loc: { line: issue.line, column: issue.column - 1 },
-              messageId: 'numericIndex',
-            })
-          }
-        },
-      }
-    },
-  }
   private static readonly objectReflection: ReadonlySet<string> = new Set([
     'hasOwn',
     'keys',
@@ -46,8 +19,7 @@ export class AccessRules {
     'defineProperties',
   ])
 
-  public static listSubscripts(program: ts.Program, source: ts.SourceFile): Diagnostic[] {
-    const findings: Diagnostic[] = []
+  public static listSubscripts(program: ts.Program, source: ts.SourceFile, report: (position: number, message: string) => void): void {
     const checker: ts.TypeChecker = program.getTypeChecker()
     const visit: (node: ts.Node) => void = (node: ts.Node): void => {
       if (ts.isElementAccessExpression(node)) {
@@ -63,20 +35,12 @@ export class AccessRules {
             program,
           )
         ) {
-          findings.push(
-            new Diagnostic(
-              source,
-              node.getStart(source),
-              'java-style/list-subscript',
-              '数值下标只用于列表。字典请使用 Map 或 ReadonlyMap。',
-            ),
-          )
+          report(node.getStart(source), '数值下标只用于列表。字典请使用 Map 或 ReadonlyMap。')
         }
       }
       ts.forEachChild(node, visit)
     }
     visit(source)
-    return findings
   }
   private static isNumericIndex(type: ts.Type, checker: ts.TypeChecker): boolean {
     return (

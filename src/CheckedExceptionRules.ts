@@ -1,4 +1,3 @@
-import { Diagnostic } from './Diagnostic.js'
 import ts from 'typescript'
 import assert from 'node:assert/strict'
 import { Option } from '@bloodyowl/boxed'
@@ -30,24 +29,13 @@ interface Findings {
   readonly caught: Map<ts.Symbol, readonly ExceptionType[]>
 }
 
-export interface ExceptionRoot {
-  readonly symbol: ts.Symbol
-}
-
 export class CheckedExceptionRules {
-  private readonly root: ts.Type
-
   public constructor(
     private readonly program: ts.Program,
-    config: ExceptionRoot,
-  ) {
-    const checker: ts.TypeChecker = program.getTypeChecker()
-    const declaration = config.symbol.declarations?.find(ts.isClassDeclaration)
-    assert(declaration, 'The exception root must be a class.')
-    this.root = checker.getDeclaredTypeOfSymbol(config.symbol)
-  }
+    private readonly root: ts.Type,
+  ) {}
 
-  public check(source: ts.SourceFile): readonly Diagnostic[] {
+  public check(source: ts.SourceFile): readonly Finding[] {
     const { program, root } = this
     const checker: ts.TypeChecker = program.getTypeChecker()
     const findings: Findings = { entries: [], caught: new Map() }
@@ -78,10 +66,7 @@ export class CheckedExceptionRules {
       ts.forEachChild(node, visit)
     }
     visit(source)
-    return findings.entries.map(
-      ({ position, message }) =>
-        new Diagnostic(source, position, 'java-style/checked-exceptions', message),
-    )
+    return findings.entries
   }
 
   private static checkFunction(

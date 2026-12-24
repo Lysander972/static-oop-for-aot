@@ -1,19 +1,12 @@
-import { AccessRules, Diagnostic, FallbackRule } from '../dist/index.js'
+import plugin, { javaStyle } from 'ts-java-rules'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { Linter } from 'eslint'
 import tseslint from 'typescript-eslint'
-import {
-  CheckedExceptionRules,
-  FieldPresence,
-  JavaStyle,
-  StaticRules,
-  StyleRule,
-  TypeRules,
-} from '../dist/index.js'
 
+const cwd = fileURLToPath(new URL('../', import.meta.url))
 const fileName = fileURLToPath(new URL('./sample.ts', import.meta.url))
 const program = ts.createProgram([fileName], {
   strict: true,
@@ -23,229 +16,115 @@ const program = ts.createProgram([fileName], {
   noEmit: true,
 })
 const file = program.getSourceFile(fileName)
-const domainError = file.statements.find(
-  (node) => ts.isClassDeclaration(node) && node.name.text === 'DomainError',
-)
-const rootSymbol = program.getTypeChecker().getSymbolAtLocation(domainError.name)
-const parse = (text) => ts.createSourceFile('example.ts', text, ts.ScriptTarget.Latest, true)
+const linter = new Linter({cwd})
+const options = {
+  parserOptions: { programs: [program] },
+  exceptionRoot: { file: 'test/sample.ts', name: 'DomainError' },
+}
+const messages = linter.verify(file.text, javaStyle(options), fileName)
+const select = (rule, result = messages) => result.filter(item => item.ruleId === 'java-style/' + rule)
+function lint(source, settings = {}) {
+  return linter.verify(source, javaStyle({ typed: false, ...settings }), 'sample.ts')
+}
 
-test('the sample resolves the real Option declarations', () => {
-  assert.deepEqual(
-    ts.getPreEmitDiagnostics(program).map((d) => d.messageText),
-    [],
-  )
-})
-
-test('shared ESLint plugins expose registered rules', async () => {
-  const { unicorn, eslintComments } = await import('ts-java-rules/eslint')
-  for (const plugin of [unicorn, eslintComments]) {
-    assert.ok(Object.keys(plugin.rules).length > 0)
-  }
-})
-
-test('checked calls propagate, wider contracts cover them and specific branches come first', () => {
-  const checker = new CheckedExceptionRules(program, { symbol: rootSymbol })
-  const diagnostics = checker.check(file)
-  assert.deepEqual(
-    diagnostics.map((item) => item.message),
-    [
-      '缺少覆盖 DetailError 的 JSDoc @throws 契约。',
-      '异常分支必须按具体派生类型到父类型排列。',
-      '@throws 类型必须继承 DomainError。',
-    ],
-  )
-  const first = diagnostics[0]
-  assert.equal(first.ruleId, 'java-style/checked-exceptions')
+test('one flat config reports type, catch, throws, index and Option violations', () => {
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d => d.messageText), [])
+  assert.deepEqual(messages.filter(d => d.fatal), [])
+  assert.deepEqual(select('checked-exceptions').map(d => d.message), [
+    '缺少覆盖 DetailError 的 JSDoc @throws 契约。',
+    '异常分支必须按具体派生类型到父类型排列。',
+    '@throws 类型必须继承 DomainError。',
+  ])
+  const first = select('checked-exceptions')[0]
   assert.equal(first.severity, 2)
-  assert.equal(first.filePath, file.fileName)
-  assert.ok(
-    file.text.startsWith(
-      'function missing',
-      file.getPositionOfLineAndCharacter(first.line - 1, first.column - 1),
-    ),
-  )
-  assert.throws(() => {
-    const imported = file.statements.find(ts.isImportDeclaration)
-    assert.ok(imported.importClause?.namedBindings)
-    assert.ok(ts.isNamedImports(imported.importClause.namedBindings))
-    const invalidRoot = program
-      .getTypeChecker()
-      .getSymbolAtLocation(imported.importClause.namedBindings.elements[0].name)
-    assert.ok(invalidRoot)
-    return new CheckedExceptionRules(program, { symbol: invalidRoot })
-  }, /exception root must be a class/)
+  assert.ok(file.text.startsWith('function missing', file.getPositionOfLineAndCharacter(first.line-1, first.column-1)))
+  assert.deepEqual(select('no-redundant-option').map(d => d.message),
+    ['fixed','constant','name'].map(name => '字段 ' + name + ' 的所有写入均有值，移除 Option 包装。'))
+  assert.deepEqual(select('list-subscript').map(d => d.line), [72])
+  assert.ok(select('nominal-class').length > 0)
+  assert.ok(select('catch-dispatch', lint('try { load() } catch (e) { throw e }')).length === 1)
 })
 
-test('field analysis distinguishes constant writes from lookup and clearing', () => {
-  assert.deepEqual(
-    FieldPresence.check(program, [file]).map((field) => [field.ruleId, field.message]),
-    ['fixed', 'constant', 'name'].map((name) => [
-      'java-style/no-redundant-option',
-      `字段 ${name} 的所有写入均有值，移除 Option 包装。`,
-    ]),
-  )
+test('invalid exception configuration fails instead of skipping analysis', () => {
+  assert.throws(() => linter.verify(file.text, javaStyle({...options,exceptionRoot: {file:'test/sample.ts',name:'Missing'}}), fileName), /Missing exception class/)
+})
+
+test('ESLint controls the namespace, severity and suppression', () => {
+  const config = {files:['**/*.ts'], languageOptions:{parser:tseslint.parser}, plugins:{custom:plugin}, rules:{'custom/no-type-alias':'warn'}}
+  const result = linter.verify('type Input = number',config,'sample.ts')
+  assert.deepEqual(result.map(d=>[d.ruleId,d.severity,d.line,d.column]), [['custom/no-type-alias',1,1,1]])
+  assert.deepEqual(linter.verify('// eslint-disable-next-line custom/no-type-alias -- demo\ntype Input = number',config,'sample.ts'),[])
 })
 
 test('union identity survives whitespace but cannot move between declarations', () => {
   const before = 'interface Job { input: string | null }'
-  assert.deepEqual(StaticRules.check(parse('\n' + before), before, StyleRule.Union), [])
-  assert.equal(
-    StaticRules.check(parse('interface Job { output: string | null }'), before, StyleRule.Union)
-      .length,
-    1,
-  )
-  assert.equal(StaticRules.check(parse('type X = T[keyof T]'), '', StyleRule.Union).length, 1)
+  const baseline = new Map([['sample.ts',before]])
+  assert.deepEqual(select('no-union',lint('\n'+before,{baseline})),[])
+  assert.equal(select('no-union',lint(before.replace('input','output'),{baseline})).length,1)
+  assert.equal(select('no-union',lint('type X = T[keyof T]')).length,1)
 })
 
-test('runtime reflection checks use supplied project boundaries and preserve the baseline', () => {
-  const source = parse(
-    [
-      'Object.entries(value)',
-      "'name' in value",
-      'value["name"]',
-      'function parse(input: unknown): void {}',
-    ].join('\n'),
-  )
-  const boundaries = (file) => ({
-    externalInputs: [
-      {
-        start: file.getLineStarts()[3],
-        end: file.end,
-      },
-    ],
-    isRuntimeReflection: (node) =>
-      AccessRules.isRuntimeReflection(node, file, () => program.getTypeChecker()),
-  })
-  const check = (input, baseline) =>
-    StaticRules.check(input, baseline, StyleRule.Runtime, boundaries)
-  assert.deepEqual(
-    check(source, '').map((issue) => issue.ruleId),
-    ['java-style/no-reflection', 'java-style/no-reflection', 'java-style/no-reflection'],
-  )
-  assert.deepEqual(check(source, source.text), [])
+test('reflection, external inputs and strict mode respect the selected baseline', () => {
+  const input = 'Object.entries(value)\nif ("name" in value) value["name"]\n/** @input request */\nfunction read(x: unknown): void {}'
+  const baseline = new Map([['sample.ts',input]])
+  const result = lint(input,{baseline,strict:true,externalInputTag:'input'})
+  assert.deepEqual(select('no-reflection',result).map(d=>d.line),[1,2,2])
+  assert.deepEqual(select('no-internal-unknown',result),[])
+  assert.deepEqual(select('no-reflection',lint(input,{baseline})),[])
 })
 
-test('catch requires unknown and the original value in the final else', () => {
-  const run = (text) =>
-    StaticRules.check(parse('try { load() } catch ' + text), '', StyleRule.Catch)
+test('catch requires an unknown binding and the original value in the final else', () => {
+  const run = text => select('catch-dispatch',lint('function f(){try { load() } catch '+text+'}'))
   assert.deepEqual(run('(e: unknown) { if (e instanceof Error) return; else { throw e } }'), [])
   assert.equal(run('(e) { throw e }').length, 1)
-  assert.equal(
-    run('(e: unknown) { if (e instanceof Error) return; else { throw other } }').length,
-    1,
-  )
+  assert.equal(run('(e: unknown) { if (e instanceof Error) return; else { throw other } }').length,1)
 })
 
-test('class identity, dynamic types and mutable dictionary contracts', () => {
-  const codes = []
-  const visit = (node) => {
-    TypeRules.checkNode(
-      node,
-      (diagnostic) => codes.push(diagnostic.ruleId),
-      () => false,
-    )
-    ts.forEachChild(node, visit)
-  }
-  visit(parse('class X {} class Y { private id: number } type Unsafe = Map<string, any>'))
-  assert.deepEqual(codes, [
-    'java-style/nominal-class',
-    'java-style/no-type-alias',
-    'java-style/typed-dictionary',
-    'java-style/no-any',
-  ])
+test('class identity, dynamic types and dictionary contracts are independent rules', () => {
+  const result = lint('class X {} class Y { private id: number } type Unsafe = Map<string, any>')
+  for(const name of ['nominal-class','no-type-alias','typed-dictionary','no-any']) assert.equal(select(name,result).length,1,name)
+  assert.equal(select('no-computed-type',lint('type X<T> = T extends string ? T : never')).length,1)
 })
 
-test('named object contracts pass while nested anonymous contracts fail', () => {
-  const file = parse(
-    [
-      'interface Person { readonly name: string }',
-      'interface Allowed { readonly person: Person }',
-      'interface Nested { readonly value: { readonly id: string } }',
-      'interface Schema { readonly value: z.ZodType<{ readonly id: string }> }',
-      'const record: { readonly name: string } = input',
-      'function convert(input: { readonly id: string }): { readonly value: string } { return input }',
-    ].join('\n'),
-  )
-  const findings = []
-  const visit = (node) => {
-    TypeRules.checkNode(
-      node,
-      (diagnostic) => findings.push(diagnostic),
-      () => false,
-    )
-    ts.forEachChild(node, visit)
-  }
-  visit(file)
-  assert.deepEqual(
-    findings.map((finding) => [finding.ruleId, finding.line]),
-    [
-      ['java-style/no-inline-object', 3],
-      ['java-style/no-inline-object', 4],
-      ['java-style/no-inline-object', 5],
-      ['java-style/no-inline-object', 6],
-      ['java-style/no-inline-object', 6],
-    ],
-  )
+test('named contracts pass and nested anonymous contracts fail', () => {
+  const source = [
+    'interface Person { readonly name: string }',
+    'interface Allowed { readonly person: Person }',
+    'interface Nested { readonly value: { readonly id: string } }',
+    'interface Schema { readonly value: z.ZodType<{ readonly id: string }> }',
+    'const record: { readonly name: string } = input',
+    'function convert(input: { readonly id: string }): { readonly value: string } { return input }',
+  ].join('\n')
+  assert.deepEqual(select('no-inline-object',lint(source)).map(d=>d.line),[3,4,5,6,6])
 })
 
 test('one documented fallback covers one operator in its own scope', () => {
-  const file = parse(
-    '/** @fallback The input may be missing. */\nfunction run(a,b){ return a ?? b ?? 0 }',
-  )
-  const issues = FallbackRule.check(file)
-  assert.equal(issues.length, 1)
-  assert.equal(issues[0].ruleId, 'java-style/require-fallback-reason')
-  assert.equal(issues[0].line, 2)
+  const result = lint('/** @fallback The input may be missing. */\nfunction run(a,b){ return a ?? b ?? 0 }')
+  assert.deepEqual(select('require-fallback-reason',result).map(d=>d.line),[2])
 })
 
-test('typed subscripts distinguish lists from numeric records', () => {
-  const issues = AccessRules.listSubscripts(program, file)
-  assert.deepEqual(
-    issues.map((issue) => issue.ruleId),
-    ['java-style/list-subscript'],
-  )
-  assert.ok(Diagnostic.format(issues[0]).endsWith('java-style/list-subscript'))
+test('optional properties, causes and shared plugin rules apply in the same config', () => {
+  const result = lint('interface Bad { value?: string }\nclass Reader { read() { try { load() } catch (e) { throw new Error("failure") } } }')
+  assert.ok(select('declarations',result).some(d=>d.line===1))
+  assert.ok(result.some(d=>d.ruleId==='preserve-caught-error'))
+  assert.ok(lint('throw Error()').some(d=>d.ruleId==='unicorn/throw-new-error'))
+  assert.ok(lint('/* eslint-disable */').some(d=>d.ruleId==='eslint-comments/no-use'))
 })
 
-test('numeric subscript rule reports through the ESLint API', () => {
-  const diagnostics = new Linter().verify(
-    file.text,
-    {
-      files: ['**/*.ts'],
-      languageOptions: {
-        parser: tseslint.parser,
-        parserOptions: { programs: [program] },
-      },
-      plugins: { 'java-style': { rules: { 'list-subscript': AccessRules.listSubscript } } },
-      rules: { 'java-style/list-subscript': 'error' },
-    },
-    fileName,
-  )
-  assert.deepEqual(
-    diagnostics.map((diagnostic) => diagnostic.ruleId),
-    ['java-style/list-subscript'],
-  )
-  assert.equal(diagnostics[0].severity, 2)
-  assert.equal(diagnostics[0].line, 72)
+test('a clearing write in a second file prevents a redundant Option report', () => {
+  const writer = fileURLToPath(new URL('./writer.ts', import.meta.url))
+  const shared = ts.createProgram([writer, fileName],program.getCompilerOptions())
+  assert.deepEqual(ts.getPreEmitDiagnostics(shared).map(d=>d.messageText),[])
+  const result = linter.verify(file.text,javaStyle({...options,parserOptions:{programs:[shared]}}),fileName)
+  assert.deepEqual(select('no-redundant-option',result).map(d=>d.message),
+    ['constant','name'].map(name=>'字段 '+name+' 的所有写入均有值，移除 Option 包装。'))
 })
-test('ESLint checks optional fields, inputs and missing catch cause', () => {
-  const { restrictedSyntax } = JavaStyle.syntax()
-  const lint = (code) =>
-    new Linter()
-      .verify(
-        code,
-        {
-          files: ['**/*.ts'],
-          languageOptions: { parser: tseslint.parser },
-          rules: { 'no-restricted-syntax': restrictedSyntax, ...JavaStyle.catchRules() },
-        },
-        'sample.ts',
-      )
-      .map((d) => d.ruleId)
-  assert.deepEqual(lint('interface Good { readonly value: string }'), [])
-  assert.deepEqual(lint('interface Bad { value?: string }'), ['no-restricted-syntax'])
-  assert.deepEqual(
-    lint('class Reader { read() { try { load() } catch (e) { throw new Error("failure") } } }'),
-    ['preserve-caught-error'],
-  )
+
+test('the recommended preset works without a consumer rule registration', () => {
+  const result = linter.verify(file.text, [...plugin.configs.recommended, {
+    files:['**/*.ts'], languageOptions:{parserOptions:{projectService:false,programs:[program]}},
+  }],fileName)
+  assert.deepEqual(result.filter(d=>d.fatal),[])
+  assert.ok(select('checked-exceptions',result).length > 0)
+  assert.equal(select('no-redundant-option',result).length,3)
 })

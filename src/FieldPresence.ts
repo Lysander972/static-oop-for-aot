@@ -1,4 +1,3 @@
-import { Diagnostic } from './Diagnostic.js'
 import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
 
@@ -30,23 +29,18 @@ export class FieldPresence {
     program: ts.Program,
     sources: readonly ts.SourceFile[],
     contract: OptionContract = boxed,
-  ): readonly Diagnostic[] {
-    const analysis: FieldPresence = new FieldPresence(program.getTypeChecker(), contract)
+  ): ReadonlyMap<ts.SourceFile, readonly (ts.PropertySignature | ts.PropertyDeclaration)[]> {
+    const analysis = new FieldPresence(program.getTypeChecker(), contract)
     for (const source of sources) analysis.visit(source)
-    const violations: Diagnostic[] = []
+    const fields = new Map<ts.SourceFile, (ts.PropertySignature | ts.PropertyDeclaration)[]>()
     for (const [field, present] of analysis.writes) {
-      if (present && sources.includes(field.getSourceFile())) {
-        violations.push(
-          new Diagnostic(
-            field.getSourceFile(),
-            field.getStart(),
-            'java-style/no-redundant-option',
-            `字段 ${field.name.getText()} 的所有写入均有值，移除 Option 包装。`,
-          ),
-        )
-      }
+      if (!present) continue
+      const source = field.getSourceFile()
+      const group = fields.get(source) ?? []
+      group.push(field)
+      fields.set(source, group)
     }
-    return violations
+    return fields
   }
 
   private visit(node: ts.Node): void {

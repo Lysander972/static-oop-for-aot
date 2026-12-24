@@ -1,5 +1,4 @@
 import type { Linter } from 'eslint'
-
 export interface RestrictedSelector {
   readonly selector: string
   readonly message: string
@@ -9,6 +8,30 @@ export class JavaStyle {
   private constructor() {}
 
   public static readonly rules: Linter.RulesRecord = {
+      'no-eval': 'error',
+      'no-constant-binary-expression': 'error',
+      'no-duplicate-case': 'error',
+      'no-fallthrough': 'error',
+      'no-unreachable': 'error',
+      'no-unreachable-loop': 'error',
+      'no-unsafe-negation': 'error',
+      'no-self-assign': 'error',
+      'no-self-compare': 'error',
+      'no-sequences': 'error',
+      'no-new-wrappers': 'error',
+      'no-promise-executor-return': 'error',
+      'array-callback-return': 'error',
+      'no-loss-of-precision': 'error',
+      'no-compare-neg-zero': 'error',
+      'unicorn/no-useless-collection-argument': 'error',
+      'unicorn/no-unnecessary-string-trim': 'error',
+      'unicorn/prefer-string-slice': 'error',
+      'unicorn/prefer-code-point': 'error',
+      'unicorn/no-hex-escape': 'error',
+      'unicorn/escape-case': 'error',
+      'unicorn/throw-new-error': 'error',
+      'unicorn/no-instanceof-array': 'error',
+    'no-template-curly-in-string': 'error',
     'no-var': 'error',
     'no-param-reassign': ['error', { props: true }],
     '@typescript-eslint/prefer-readonly': 'error',
@@ -97,9 +120,7 @@ export class JavaStyle {
       selector: 'TSAsExpression',
       message: '禁止 as 断言；用显式类型、schema 收窄或受检工厂表达。',
     }
-    const restrictedSyntax: ['error', ...object[]] = [
-      'error',
-      typeAssertion,
+    const restrictedSyntax: RestrictedSelector[] = [
       {
         selector: 'TSTypePredicate',
         message: '禁止类型谓词 is；类型判断使用 instanceof 或结构化解析。',
@@ -138,10 +159,9 @@ export class JavaStyle {
           topLevelExceptions,
         message: '顶层只允许 import、class、interface、enum、type 别名。',
       },
-      exportedDeclarations,
       standaloneFunction,
     ]
-    const namedFailure: object = {
+    const namedFailure: RestrictedSelector = {
       selector: [
         ':matches(NewExpression, CallExpression)' +
           JavaStyle.attributes(['callee.name'], bareErrors),

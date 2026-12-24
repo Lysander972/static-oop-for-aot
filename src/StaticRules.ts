@@ -1,4 +1,3 @@
-import { Diagnostic } from './Diagnostic.js'
 import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 
@@ -8,10 +7,10 @@ interface StyleFinding {
 }
 
 export enum StyleRule {
-  Union = 'java-style/no-union',
-  Catch = 'java-style/catch-dispatch',
-  Unknown = 'java-style/no-internal-unknown',
-  Runtime = 'java-style/no-reflection',
+  Union = 'no-union',
+  Catch = 'catch-dispatch',
+  Unknown = 'no-internal-unknown',
+  Runtime = 'no-reflection',
 }
 
 const messages: Record<StyleRule, string> = {
@@ -34,9 +33,10 @@ export class StaticRules {
     sourceFile: ts.SourceFile,
     baseline: string,
     rule: StyleRule,
-    boundaries?: (file: ts.SourceFile) => BoundaryContext,
-  ): Diagnostic[] {
-    if (sourceFile.text === baseline) return []
+    report: (position: number, message: string) => void,
+    boundaries: (file: ts.SourceFile) => BoundaryContext,
+  ): void {
+    if (sourceFile.text === baseline) return
     const relativePath: string = sourceFile.fileName
     const previous: Map<string, number> = new Map()
     for (const finding of StaticRules.findings(
@@ -47,29 +47,25 @@ export class StaticRules {
       const count: Option<number> = Option.fromUndefined(previous.get(finding.identity))
       previous.set(finding.identity, count.isSome() ? count.value + 1 : 1)
     }
-    const violations: Diagnostic[] = []
     for (const finding of StaticRules.findings(sourceFile, rule, boundaries)) {
       const count: Option<number> = Option.fromUndefined(previous.get(finding.identity))
       if (count.isSome() && count.value > 0) {
         previous.set(finding.identity, count.value - 1)
       } else {
-        violations.push(new Diagnostic(sourceFile, finding.position, rule, messages[rule]))
+        report(finding.position, messages[rule])
       }
     }
-    return violations
   }
 
   private static findings(
     sourceFile: ts.SourceFile,
     rule: StyleRule,
-    boundaries: ((file: ts.SourceFile) => BoundaryContext) | undefined,
+    boundaries: (file: ts.SourceFile) => BoundaryContext,
   ): readonly StyleFinding[] {
     const findings: StyleFinding[] = []
     const printer: ts.Printer = ts.createPrinter({ removeComments: true })
     const scope: string[] = []
-    const context = boundaries?.(sourceFile)
-    if (rule === StyleRule.Runtime && !context)
-      throw new TypeError('Runtime requires a boundary context')
+    const context = boundaries(sourceFile)
     const visit: (node: ts.Node) => void = (node: ts.Node): void => {
       const name: Option<ts.DeclarationName> =
         ts.isDeclarationStatement(node) ||
@@ -97,7 +93,7 @@ export class StaticRules {
           )
           .sort((left: string, right: string): number => left.localeCompare(right))
         findings.push({
-          identity: JSON.stringify([scope, node.parent.kind, members]),
+          identity: JSON.stringify([scope, StaticRules.parentKind(node), members]),
           position: node.getStart(sourceFile),
         })
       }
@@ -105,19 +101,19 @@ export class StaticRules {
         rule === StyleRule.Union
           ? StaticRules.isUnionProjection(node)
           : rule === StyleRule.Runtime
-            ? context?.isRuntimeReflection(node)
+            ? context.isRuntimeReflection(node)
             : rule === StyleRule.Catch
               ? ts.isCatchClause(node) && StaticRules.violatesCatch(node)
               : node.kind === ts.SyntaxKind.UnknownKeyword &&
                 !StaticRules.isRejectionBinding(node) &&
-                !context?.externalInputs.some(
+                !context.externalInputs.some(
                   (range): boolean => node.pos >= range.start && node.end <= range.end,
                 )
       ) {
         findings.push({
           identity: JSON.stringify([
             scope,
-            node.parent.kind,
+            StaticRules.parentKind(node),
             printer.printNode(ts.EmitHint.Unspecified, node, sourceFile),
           ]),
           position: node.getStart(sourceFile),
@@ -128,6 +124,11 @@ export class StaticRules {
     }
     visit(sourceFile)
     return findings
+  }
+
+  private static parentKind(node: ts.Node): ts.SyntaxKind | null {
+    if (node.parent === undefined) return null
+    return node.parent.kind
   }
 
   private static isRejectionBinding(node: ts.Node): boolean {

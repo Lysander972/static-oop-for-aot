@@ -53,7 +53,7 @@ function wrongOrder(): void {
 /** @throws {Error} */
 function wrongRoot(): void {}
 
-class Fields {
+export class Fields {
   fixed: O<number> = O.Some(1)
   constant: O<number> = O.fromUndefined(1)
   changing: O<number> = O.Some(2)

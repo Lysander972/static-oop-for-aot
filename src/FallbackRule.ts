@@ -1,20 +1,9 @@
 import ts from 'typescript'
-import { Diagnostic } from './Diagnostic.js'
 
 export class FallbackRule {
   private constructor() {}
-  public static check(sourceFile: ts.SourceFile): Diagnostic[] {
-    const violations: Diagnostic[] = []
-    const report = (node: ts.Node, message: string): void => {
-      violations.push(
-        new Diagnostic(
-          sourceFile,
-          node.getStart(sourceFile),
-          'java-style/require-fallback-reason',
-          message,
-        ),
-      )
-    }
+  public static check(sourceFile: ts.SourceFile, emit: (position: number, message: string) => void): void {
+    const report = (node: ts.Node, message: string): void => emit(node.getStart(sourceFile), message)
     const fallbackTag: string = 'fallback'
     const visit: (node: ts.Node, remaining: number) => number = (
       node: ts.Node,
@@ -51,6 +40,5 @@ export class FallbackRule {
       return newScope ? remaining : available
     }
     visit(sourceFile, 0)
-    return violations
   }
 }

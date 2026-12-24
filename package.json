@@ -1,6 +1,6 @@
 {
   "name": "ts-java-rules",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Java-style TypeScript rules for explicit types, checked exceptions and optional fields",
   "license": "MIT",
   "repository": {
@@ -9,17 +9,12 @@
   },
   "type": "module",
   "files": [
-    "dist",
-    "src"
+    "dist"
   ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./eslint": {
-      "types": "./dist/eslint.d.ts",
-      "import": "./dist/eslint.js"
     }
   },
   "scripts": {
@@ -46,5 +41,11 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org"
-  }
+  },
+  "keywords": [
+    "eslint",
+    "eslintplugin",
+    "typescript",
+    "checked-exceptions"
+  ]
 }
