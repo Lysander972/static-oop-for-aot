@@ -128,3 +128,11 @@ test('the recommended preset works without a consumer rule registration', () => 
   assert.ok(select('checked-exceptions',result).length > 0)
   assert.equal(select('no-redundant-option',result).length,3)
 })
+
+test('a relative filename uses the configured ESLint cwd when matching a baseline', () => {
+  const source = 'interface Input { key: string | number }'
+  const child = new Linter({cwd: fileURLToPath(new URL('./', import.meta.url))})
+  const config = javaStyle({typed: false, baseline: new Map([['moved.ts', source]])})
+  assert.deepEqual(select('no-union', child.verify(source, config, 'moved.ts')), [])
+  assert.equal(select('no-union', child.verify(source.replace('key', 'id'), config, 'moved.ts')).length, 1)
+})

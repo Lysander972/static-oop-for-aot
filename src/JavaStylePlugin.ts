@@ -30,33 +30,13 @@ export interface JavaStyleOptions {
 type Report = (position: number, message: string) => void
 type Check = (source: ts.SourceFile, report: Report, context: Rule.RuleContext) => void
 
-function programSource(context: Rule.RuleContext): ts.SourceFile {
-  const services = context.sourceCode.parserServices
-  if (services !== undefined) {
-    const map = services.esTreeNodeToTSNodeMap
-    if (map !== undefined) {
-      const mapped: ts.Node | undefined = map.get(context.sourceCode.ast)
-      if (mapped !== undefined) {
-        if (ts.isSourceFile(mapped)) return mapped
-        return mapped.getSourceFile()
-      }
-    }
-  }
-  return ts.createSourceFile(
-    context.filename,
-    context.sourceCode.text,
-    ts.ScriptTarget.Latest,
-    true,
-  )
-}
-
 function sourceRule(description: string, check: Check): Rule.RuleModule {
   return {
     meta: { type: 'problem', docs: { description }, schema: [] },
     create(context) {
       return {
         Program() {
-          const source: ts.SourceFile = programSource(context)
+          const source: ts.SourceFile = context.sourceCode.parserServices.esTreeNodeToTSNodeMap.get(context.sourceCode.ast)
           check(
             source,
             (position, message) => {
@@ -132,7 +112,7 @@ export function createPlugin(options: JavaStyleOptions) {
     },
   })
   const staticRule = (rule: StyleRule, description: string) => sourceRule(description, (source, report, context) => {
-    const path = relative(context.cwd, context.filename).replaceAll('\\', '/')
+    const path = relative(context.cwd, resolve(context.cwd, context.filename)).replaceAll('\\', '/')
     const before = options.strict && rule !== StyleRule.Union ? '' : options.baseline?.get(path) ?? ''
     StaticRules.check(source, before, rule, report, file => {
       const imports = rule === StyleRule.Runtime ? ranges(file, options.modulePathTag) : []
@@ -146,7 +126,7 @@ export function createPlugin(options: JavaStyleOptions) {
     })
   })
   return {
-    meta: {name: 'ts-java-rules', version: '0.2.0'},
+    meta: {name: 'ts-java-rules', version: '0.2.1'},
     rules: {
       'declarations': syntaxRule(...syntax.restrictedSyntax),
       'no-type-assertion': syntaxRule(syntax.typeAssertion),

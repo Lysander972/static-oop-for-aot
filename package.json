@@ -1,6 +1,6 @@
 {
   "name": "ts-java-rules",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Java-style TypeScript rules for explicit types, checked exceptions and optional fields",
   "license": "MIT",
   "repository": {
