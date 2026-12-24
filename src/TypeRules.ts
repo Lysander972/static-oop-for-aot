@@ -22,15 +22,19 @@ export class TypeRules {
       emit(new Diagnostic(source, node.getStart(source), ruleId, message))
     }
     if (ts.isTypeLiteralNode(node)) {
-      let owner: ts.Node = node.parent
-      while (ts.isTypeNode(owner)) owner = owner.parent
-      if (
-        ts.isVariableDeclaration(owner) ||
-        ts.isPropertyDeclaration(owner) ||
-        ts.isPropertySignature(owner) ||
-        ts.isParameter(owner) ||
-        ts.isFunctionLike(owner)
-      ) {
+      let type: ts.Node = node
+      while (ts.isTypeNode(type.parent)) type = type.parent
+      const owner: ts.Node = type.parent
+      const declarationHasType =
+        (ts.isVariableDeclaration(owner) ||
+          ts.isPropertyDeclaration(owner) ||
+          ts.isPropertySignature(owner) ||
+          ts.isParameter(owner) ||
+          ts.isMethodSignature(owner) ||
+          ts.isIndexSignatureDeclaration(owner) ||
+          ts.isFunctionLike(owner)) &&
+        owner.type === type
+      if (declarationHasType) {
         report(
           'java-style/no-inline-object',
           '对象结构必须具名 interface 声明，禁止内联抄写成员。',

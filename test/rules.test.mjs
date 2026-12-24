@@ -23,6 +23,10 @@ const program = ts.createProgram([fileName], {
   noEmit: true,
 })
 const file = program.getSourceFile(fileName)
+const domainError = file.statements.find(
+  (node) => ts.isClassDeclaration(node) && node.name.text === 'DomainError',
+)
+const rootSymbol = program.getTypeChecker().getSymbolAtLocation(domainError.name)
 const parse = (text) => ts.createSourceFile('example.ts', text, ts.ScriptTarget.Latest, true)
 
 test('the sample resolves the real Option declarations', () => {
@@ -33,7 +37,7 @@ test('the sample resolves the real Option declarations', () => {
 })
 
 test('checked calls propagate, wider contracts cover them and specific branches come first', () => {
-  const checker = new CheckedExceptionRules(program, { fileName, className: 'DomainError' })
+  const checker = new CheckedExceptionRules(program, { symbol: rootSymbol })
   const diagnostics = checker.check(file)
   assert.deepEqual(
     diagnostics.map((item) => item.message),
@@ -53,10 +57,16 @@ test('checked calls propagate, wider contracts cover them and specific branches 
       file.getPositionOfLineAndCharacter(first.line - 1, first.column - 1),
     ),
   )
-  assert.throws(
-    () => new CheckedExceptionRules(program, { fileName, className: 'Missing' }),
-    /Missing exception class/,
-  )
+  assert.throws(() => {
+    const imported = file.statements.find(ts.isImportDeclaration)
+    assert.ok(imported.importClause?.namedBindings)
+    assert.ok(ts.isNamedImports(imported.importClause.namedBindings))
+    const invalidRoot = program
+      .getTypeChecker()
+      .getSymbolAtLocation(imported.importClause.namedBindings.elements[0].name)
+    assert.ok(invalidRoot)
+    return new CheckedExceptionRules(program, { symbol: invalidRoot })
+  }, /exception root must be a class/)
 })
 
 test('field analysis distinguishes constant writes from lookup and clearing', () => {
@@ -78,6 +88,34 @@ test('union identity survives whitespace but cannot move between declarations', 
     1,
   )
   assert.equal(StaticRules.check(parse('type X = T[keyof T]'), '', StyleRule.Union).length, 1)
+})
+
+test('runtime reflection checks use supplied project boundaries and preserve the baseline', () => {
+  const source = parse(
+    [
+      'Object.entries(value)',
+      "'name' in value",
+      'value["name"]',
+      'function parse(input: unknown): void {}',
+    ].join('\n'),
+  )
+  const boundaries = (file) => ({
+    externalInputs: [
+      {
+        start: file.getLineStarts()[3],
+        end: file.end,
+      },
+    ],
+    isRuntimeReflection: (node) =>
+      AccessRules.isRuntimeReflection(node, file, () => program.getTypeChecker()),
+  })
+  const check = (input, baseline) =>
+    StaticRules.check(input, baseline, StyleRule.Runtime, boundaries)
+  assert.deepEqual(
+    check(source, '').map((issue) => issue.ruleId),
+    ['java-style/no-reflection', 'java-style/no-reflection', 'java-style/no-reflection'],
+  )
+  assert.deepEqual(check(source, source.text), [])
 })
 
 test('catch requires unknown and the original value in the final else', () => {
@@ -110,6 +148,39 @@ test('class identity, dynamic types and mutable dictionary contracts', () => {
   ])
 })
 
+test('named object contracts pass while nested anonymous contracts fail', () => {
+  const file = parse(
+    [
+      'interface Person { readonly name: string }',
+      'interface Allowed { readonly person: Person }',
+      'interface Nested { readonly value: { readonly id: string } }',
+      'interface Schema { readonly value: z.ZodType<{ readonly id: string }> }',
+      'const record: { readonly name: string } = input',
+      'function convert(input: { readonly id: string }): { readonly value: string } { return input }',
+    ].join('\n'),
+  )
+  const findings = []
+  const visit = (node) => {
+    TypeRules.checkNode(
+      node,
+      (diagnostic) => findings.push(diagnostic),
+      () => false,
+    )
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  assert.deepEqual(
+    findings.map((finding) => [finding.ruleId, finding.line]),
+    [
+      ['java-style/no-inline-object', 3],
+      ['java-style/no-inline-object', 4],
+      ['java-style/no-inline-object', 5],
+      ['java-style/no-inline-object', 6],
+      ['java-style/no-inline-object', 6],
+    ],
+  )
+})
+
 test('one documented fallback covers one operator in its own scope', () => {
   const file = parse(
     '/** @fallback The input may be missing. */\nfunction run(a,b){ return a ?? b ?? 0 }',
@@ -129,6 +200,27 @@ test('typed subscripts distinguish lists from numeric records', () => {
   assert.ok(Diagnostic.format(issues[0]).endsWith('java-style/list-subscript'))
 })
 
+test('numeric subscript rule reports through the ESLint API', () => {
+  const diagnostics = new Linter().verify(
+    file.text,
+    {
+      files: ['**/*.ts'],
+      languageOptions: {
+        parser: tseslint.parser,
+        parserOptions: { programs: [program] },
+      },
+      plugins: { 'java-style': { rules: { 'list-subscript': AccessRules.listSubscript } } },
+      rules: { 'java-style/list-subscript': 'error' },
+    },
+    fileName,
+  )
+  assert.deepEqual(
+    diagnostics.map((diagnostic) => diagnostic.ruleId),
+    ['java-style/list-subscript'],
+  )
+  assert.equal(diagnostics[0].severity, 2)
+  assert.equal(diagnostics[0].line, 72)
+})
 test('ESLint checks optional fields, inputs and missing catch cause', () => {
   const { restrictedSyntax } = JavaStyle.syntax()
   const lint = (code) =>

@@ -31,8 +31,7 @@ interface Findings {
 }
 
 export interface ExceptionRoot {
-  readonly fileName: string
-  readonly className: string
+  readonly symbol: ts.Symbol
 }
 
 export class CheckedExceptionRules {
@@ -43,15 +42,9 @@ export class CheckedExceptionRules {
     config: ExceptionRoot,
   ) {
     const checker: ts.TypeChecker = program.getTypeChecker()
-    const file = program.getSourceFile(config.fileName)
-    assert(file, 'Missing exception module: ' + config.fileName)
-    const declaration = file.statements
-      .filter(ts.isClassDeclaration)
-      .find((item: ts.ClassDeclaration): boolean => item.name?.text === config.className)
-    assert(declaration?.name, 'Missing exception class: ' + config.className)
-    const rootSymbol = checker.getSymbolAtLocation(declaration.name)
-    assert(rootSymbol)
-    this.root = checker.getDeclaredTypeOfSymbol(rootSymbol)
+    const declaration = config.symbol.declarations?.find(ts.isClassDeclaration)
+    assert(declaration, 'The exception root must be a class.')
+    this.root = checker.getDeclaredTypeOfSymbol(config.symbol)
   }
 
   public check(source: ts.SourceFile): readonly Diagnostic[] {

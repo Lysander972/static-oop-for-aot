@@ -1,6 +1,6 @@
 {
   "name": "ts-java-rules",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Java-style TypeScript rules for explicit types, checked exceptions and optional fields",
   "license": "MIT",
   "repository": {
@@ -27,7 +27,8 @@
   },
   "peerDependencies": {
     "eslint": "^10.10.0",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.69.0"
   },
   "devDependencies": {
     "prettier": "3.8.1",

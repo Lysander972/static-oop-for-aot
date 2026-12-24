@@ -37,10 +37,8 @@ Run these separately from ESLint. Reuse a strict TypeScript Program. Pass only t
 import ts from 'typescript'
 import { CheckedExceptionRules, FieldPresence, StaticRules, StyleRule, TypeRules } from 'ts-java-rules'
 
-export function check(program, sources, exceptionFile) {
-  const exceptions = new CheckedExceptionRules(program, {
-    fileName: exceptionFile, className: 'DomainError',
-  })
+export function check(program, sources, exceptionRootSymbol) {
+  const exceptions = new CheckedExceptionRules(program, { symbol: exceptionRootSymbol })
   const findings = []
   for (const source of sources) {
     const report = diagnostic => findings.push(diagnostic)
@@ -62,6 +60,7 @@ export function check(program, sources, exceptionFile) {
 * `TypeRules.checkNode` checks class identity, opaque dictionaries, type aliases, any and dynamic type computation. Its third argument marks exempt dictionary declarations.
 * `StaticRules.check` compares declaration identities and occurrence counts against previous source text. Pass an empty string for strict checking. The optional boundary factory supplies external-input ranges and a host predicate for `StyleRule.Runtime`.
 * `CheckedExceptionRules` follows declared JSDoc `@throws {ReadError}` contracts across TypeScript call signatures and checks direct throws, narrower branches first, coverage and final rethrow. It checks the selected exception hierarchy. Use `StyleRule.Catch` alongside it for explicit unknown bindings and syntax.
+  Obtain the root class symbol from the same Program with `program.getTypeChecker().getSymbolAtLocation(rootClass.name)` and pass it as `symbol`. The package has no project paths or class-name assumptions.
 * `FieldPresence.check` reports optional fields whose observed writes are all provably present. Include all writers in the input. It recognizes Boxed Option by default. Supply an `OptionContract` for a different Some/None declaration and its constructors. The rule does not perform whole-program reachability analysis.
 
 See [the sample](test/sample.ts) and [behavior tests](test/rules.test.mjs). To develop, run `npm ci`, `npm run build` and `npm test`.

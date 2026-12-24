@@ -2,9 +2,35 @@ import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 import { StaticRules } from './StaticRules.js'
 import { Diagnostic } from './Diagnostic.js'
+import type { Rule } from 'eslint'
 
 export class AccessRules {
   private constructor() {}
+  public static readonly listSubscript: Rule.RuleModule = {
+    meta: {
+      type: 'problem',
+      docs: { description: 'Restrict numeric subscript access to list types.' },
+      schema: [],
+      messages: { numericIndex: 'Numeric subscript access requires a list type.' },
+    },
+    create(context: Rule.RuleContext): Rule.RuleListener {
+      const program = context.sourceCode.parserServices?.program
+      if (!program) throw new TypeError('Typed ESLint parser services are required.')
+      const source = program.getSourceFile(context.filename)
+      if (!source)
+        throw new TypeError('The current source is missing from the TypeScript program.')
+      return {
+        Program(): void {
+          for (const issue of AccessRules.listSubscripts(program, source)) {
+            context.report({
+              loc: { line: issue.line, column: issue.column - 1 },
+              messageId: 'numericIndex',
+            })
+          }
+        },
+      }
+    },
+  }
   private static readonly objectReflection: ReadonlySet<string> = new Set([
     'hasOwn',
     'keys',
