@@ -126,7 +126,7 @@ export function createPlugin(options: JavaStyleOptions) {
     })
   })
   return {
-    meta: {name: 'ts-java-rules', version: '0.2.1'},
+    meta: {name: 'ts-java-rules', version: '0.3.0'},
     rules: {
       'declarations': syntaxRule(...syntax.restrictedSyntax),
       'no-type-assertion': syntaxRule(syntax.typeAssertion),

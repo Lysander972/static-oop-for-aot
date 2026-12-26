@@ -1,6 +1,7 @@
-import plugin, { javaStyle } from 'ts-java-rules'
+import plugin, { javaStyle, StaticDispatch } from 'ts-java-rules'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { Linter } from 'eslint'
@@ -71,6 +72,68 @@ test('reflection, external inputs and strict mode respect the selected baseline'
   assert.deepEqual(select('no-reflection',result).map(d=>d.line),[1,2,2])
   assert.deepEqual(select('no-internal-unknown',result),[])
   assert.deepEqual(select('no-reflection',lint(input,{baseline})),[])
+})
+
+test('static dispatch blocks runtime class changes without blocking normal protocols', () => {
+  const blocked = [
+    'Base.prototype.run = replacement',
+    'const { prototype: methods } = Base',
+    'Base["prototype"].run()',
+    'const {setPrototypeOf: set} = Object',
+    'globalThis.Object.create(base)',
+    'const hook = Symbol.hasInstance',
+    'class Hook { static [Symbol.hasInstance]() { return true } }',
+    '@decorate class Decorated {}',
+    'class Derived extends mixin(Base) {}',
+    'const Late = class extends Base {}',
+    'const reflection = Reflect',
+    'new Proxy(value, {})',
+    'const proto = obj.__proto__',
+    'const {hasInstance: key} = Symbol',
+  ]
+  const source = [
+    ...blocked,
+    'class Base { read() { return 1 } }',
+    'class Valid extends Base { override read() { return super.read() } }',
+    'const test = value instanceof Valid',
+    'const iter = values[Symbol.iterator]()',
+    'const data = { prototype: 1 }; data.prototype',
+    'class Access { get value() { return 1 } }',
+  ].join('\n')
+  const result = lint(source)
+  assert.deepEqual(result.filter(item => item.fatal), [])
+  assert.deepEqual(select('no-reflection', result).map(item => item.line), blocked.map((_, i) => i + 1))
+})
+
+test('the emitter and preset use the same typed dispatch checks across aliases', () => {
+  const source = [
+    'class Base {}',
+    'const O = Object, S = Symbol',
+    'O.getPrototypeOf(Base)',
+    'const { defineProperty: define } = O',
+    'const hook = S.hasInstance',
+    'const Alias = Base; Alias.prototype',
+    'function derive(parent: typeof Base) { class Derived extends parent {} }',
+    'class Child extends Base {}',
+    'const model = { prototype: 1, create() {} }; model.create(); model.prototype',
+  ].join('\n')
+  const host = ts.createCompilerHost(program.getCompilerOptions())
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => resolve(path) === fileName
+    ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
+  const typed = ts.createProgram([fileName], program.getCompilerOptions(), host)
+  const input = typed.getSourceFile(fileName)
+  const checker = typed.getTypeChecker()
+  const lines = []
+  function visit(node) {
+    if (StaticDispatch.violates(node, () => checker))
+      lines.push(input.getLineAndCharacterOfPosition(node.getStart()).line + 1)
+    ts.forEachChild(node, visit)
+  }
+  visit(input)
+  assert.deepEqual(lines, [3, 4, 5, 6, 7])
+  const result = linter.verify(source, javaStyle({parserOptions: {programs: [typed]}}), fileName)
+  assert.deepEqual(select('no-reflection', result).map(item => item.line), lines)
 })
 
 test('catch requires an unknown binding and the original value in the final else', () => {

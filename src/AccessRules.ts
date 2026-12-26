@@ -1,6 +1,7 @@
 import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 import { StaticRules } from './StaticRules.js'
+import { StaticDispatch } from './StaticDispatch.js'
 
 export class AccessRules {
   private constructor() {}
@@ -13,10 +14,6 @@ export class AccessRules {
     'getOwnPropertyDescriptors',
     'getOwnPropertyNames',
     'getOwnPropertySymbols',
-    'getPrototypeOf',
-    'setPrototypeOf',
-    'defineProperty',
-    'defineProperties',
   ])
 
   public static listSubscripts(program: ts.Program, source: ts.SourceFile, report: (position: number, message: string) => void): void {
@@ -100,6 +97,7 @@ export class AccessRules {
     getChecker: (source: ts.SourceFile) => ts.TypeChecker,
     moduleBoundaries: readonly { start: number; end: number }[] = [],
   ): boolean {
+    if (StaticDispatch.violates(node, () => getChecker(sourceFile))) return true
     if (ts.isForInStatement(node) || ts.isDeleteExpression(node)) return true
     if (ts.isBinaryExpression(node))
       return (
@@ -123,7 +121,7 @@ export class AccessRules {
     if (ts.isPropertyAccessExpression(node)) {
       const name: string = node.name.text
       return (
-        ['hasOwnProperty', 'propertyIsEnumerable', 'isPrototypeOf', '__proto__'].includes(name) ||
+        ['hasOwnProperty', 'propertyIsEnumerable', 'isPrototypeOf'].includes(name) ||
         (AccessRules.objectReflection.has(name) &&
           AccessRules.isObjectConstructor(StaticRules.memberExpression(node.expression)))
       )

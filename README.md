@@ -31,6 +31,8 @@ Run ESLint normally. The preset uses the TypeScript project service by default. 
 
 The java-style rules check explicit types, class identity, immutable inputs, dictionary contracts, union types, static access and list indexing. Checked exceptions flow through calls, JSDoc @throws contracts and typed catch branches. The catch chain must end by rethrowing the original binding. Optional fields use @bloodyowl/boxed by default. The optional optionContract describes the declaration suffix and constructors of another Option implementation. Each nullish default requires a reason on its owning declaration via @fallback.
 
+`java-style/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Class expressions, decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
+
 Use standard ESLint rules to override severity or disable an individual check. The preset includes Unicorn and ESLint Comments. The optional baseline is a map of project-relative paths to previous source text. Without it, checks apply to all declarations. The typed option defaults to true. Setting it to false is for syntax-only use without a TypeScript project.
 
 ## Releases

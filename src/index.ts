@@ -6,6 +6,7 @@ import { JavaStyle } from './JavaStyle.js'
 import { createPlugin, type JavaStyleOptions } from './JavaStylePlugin.js'
 
 export type { JavaStyleOptions }
+export { StaticDispatch } from './StaticDispatch.js'
 const plugin = createPlugin({})
 const typescript = ['**/*.{ts,tsx,mts,cts}']
 
