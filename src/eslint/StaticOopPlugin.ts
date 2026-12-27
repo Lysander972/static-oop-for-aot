@@ -108,7 +108,7 @@ export function createPlugin(options: PluginOptions) {
     })
   })
   return {
-    meta: {name: 'static-oop-for-aot', version: '0.3.4'},
+    meta: {name: 'static-oop-for-aot', version: '0.4.0'},
     rules: {
       'declarations': syntaxRule(...syntax.restrictedSyntax),
       'no-type-assertion': syntaxRule(syntax.typeAssertion),

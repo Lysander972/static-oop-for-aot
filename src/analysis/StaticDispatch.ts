@@ -1,5 +1,6 @@
 import ts from 'typescript'
 import { Expression } from './Expression.js'
+import { MethodWrites } from './MethodWrites.js'
 
 /** Shared by the ESLint preset and emitters that depend on stable class layouts. */
 export const pluginNamespace = 'static-oop'
@@ -9,7 +10,7 @@ export class StaticDispatch {
 
   public static readonly rule = pluginNamespace + '/no-reflection'
   public static readonly message =
-    '禁止动态基类、装饰器、原型反射和自定义 instanceof；使用具名类、静态继承和方法重写。'
+    '禁止动态基类、装饰器、原型反射、自定义 instanceof 和运行时替换方法；使用具名类、静态继承和声明式重写。'
 
   private static readonly prototypeOperations = new Set([
     'create',
@@ -21,6 +22,7 @@ export class StaticDispatch {
 
   public static violates(node: ts.Node, checker: () => ts.TypeChecker): boolean {
     if (ts.isDecorator(node) || ts.isClassExpression(node)) return true
+    if (MethodWrites.violates(node, checker)) return true
     if (ts.isIdentifier(node) && (node.text === 'Reflect' || node.text === 'Proxy')) {
       if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
         return (

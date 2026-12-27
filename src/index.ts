@@ -7,6 +7,7 @@ import { createPlugin, type PluginOptions } from './eslint/StaticOopPlugin.js'
 import { pluginNamespace } from './analysis/StaticDispatch.js'
 
 export { pluginNamespace, StaticDispatch } from './analysis/StaticDispatch.js'
+export { DispatchPlan } from './analysis/DispatchPlan.js'
 const plugin = createPlugin({})
 const typescript = ['**/*.{ts,tsx,mts,cts}']
 type PluginRule = keyof typeof plugin.rules
