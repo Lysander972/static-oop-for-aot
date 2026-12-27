@@ -76,8 +76,17 @@ test('method identity survives typed boundaries without forbidding callback fiel
     'const values: Slot[] = []',
     'const field = new Callback()',
     'take(field); field.run = () => 6; take(slot);',
+    'interface PathObject { search: string }',
+    'function path(input: string | PathObject) {}',
+    "path('file.ts');",
+    "function names(input: string) { path(input) }",
+    "function unrelated(input: Method | string) { const keep: Method | PathObject | string = input }",
+    'function needsSlot(value: Slot | string) {}',
+    'declare const maybe: Method | string',
+    'function keepView(value: View | string) {}',
+    'keepView(maybe);',
   ]
-  const rejected = []
+  const rejected = [lines.push('needsSlot(maybe);')]
   for (const [i, source] of ['Base','Child','item','alias','incoming','new Child()','create()'].entries()) {
     lines.push(`const view${i}: View = ${source}, method${i}: Method = ${source}, frozen${i}: Readonly<Slot> = ${source};`)
     for (const assignment of [
@@ -90,6 +99,7 @@ test('method identity survives typed boundaries without forbidding callback fiel
       `const outer${i}: { child: Slot } = { child: ${source} }`,
       `const nested${i}: Slot = (${source})`,
       `const branch${i}: Slot = true ? ${source} : item`,
+      `needsSlot(${source})`,
     ]) rejected.push(lines.push(assignment + ';'))
   }
   checkDispatch(lines, rejected, true)

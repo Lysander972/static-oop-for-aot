@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { isPropertyReadonlyInType } from 'ts-api-utils'
+import { isPropertyReadonlyInType, unionConstituents } from 'ts-api-utils'
 import { Expression } from './Expression.js'
 
 /** Distinguish method declarations from writable data, including function-valued fields. */
@@ -67,11 +67,16 @@ export class MethodWrites {
       return false
     const source = checker.getTypeAtLocation(node)
     if (source === target) return false
-    return (target.isUnion() ? target.types : [target]).some(type =>
-      type.getProperties().some(field =>
-        field.declarations?.some(d => ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) &&
-        MethodWrites.method(source, field.name) &&
-        !isPropertyReadonlyInType(type, field.escapedName, checker),
+    // Only an assignable pair can expose a method. A string path cannot become a URL.
+    return unionConstituents(source).some(value =>
+      unionConstituents(target).some(type =>
+        value !== type &&
+        checker.isTypeAssignableTo(value, type) &&
+        type.getProperties().some(field =>
+          field.declarations?.some(d => ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) &&
+          MethodWrites.method(value, field.name) &&
+          !isPropertyReadonlyInType(type, field.escapedName, checker),
+        ),
       ),
     )
   }
