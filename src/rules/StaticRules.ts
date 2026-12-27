@@ -19,7 +19,7 @@ const messages: Record<StyleRule, string> = {
   [StyleRule.Catch]: 'catch 的绑定使用显式 unknown；类型分派使用 if 链并在最终 else 原样重抛。',
   [StyleRule.Unknown]: 'unknown 只允许用于 catch 或已说明理由的外部输入边界。',
   [StyleRule.Runtime]:
-    '禁止动态基类、除 @throws 外的装饰器、原型反射、自定义 instanceof、运行时替换方法、计算键和属性存在性探测；使用具名成员、静态继承或具名集合。',
+    '禁止动态基类、除 @throws 外的装饰器、原型反射、自定义 instanceof、运行时替换方法、将方法转为可写字段、计算键和属性存在性探测。使用方法签名或 readonly 字段。',
 }
 
 export interface BoundaryContext {

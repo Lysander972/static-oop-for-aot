@@ -3,7 +3,7 @@
 An ESLint flat config for static OOP TypeScript aimed at AOT compilation. Install it alongside ESLint, TypeScript and typescript-eslint.
 
 ```sh
-npm install -D https://github.com/Lysander972/static-oop-for-aot/releases/download/checked-exceptions-0.4.0/static-oop-for-aot-0.4.0.tgz eslint typescript typescript-eslint
+npm install -D static-oop-for-aot eslint typescript typescript-eslint
 ```
 
 In a project with a tsconfig.json, use one entry in eslint.config.mjs.
@@ -22,7 +22,7 @@ Supply `parserOptions` to share an existing project.
 Install the same `@lilysandros/checked-exceptions` release as an application dependency.
 
 ```sh
-npm install https://github.com/Lysander972/checked-exceptions/releases/download/v0.1.0/lilysandros-checked-exceptions-0.1.0.tgz
+npm install @lilysandros/checked-exceptions
 ```
 
 Declare escaping checked exceptions on methods with the standard TypeScript decorator.
@@ -64,6 +64,8 @@ on its owning declaration via `@fallback`.
 Use `staticOop({ rules: 'all' })` to enable every check or `staticOop({ rules: { 'static-oop/no-union': false, 'no-eval': true } })` to switch individual checks. Keys use the complete ESLint rule ID. Switches apply to every scope where the preset registers the rule and preserve its options. Syntax-only mode always excludes checks requiring a TypeScript program.
 
 The typed rule rejects writes to declared instance and static methods, including assignment through a typed alias, destructuring, deletion and overlapping `Object.assign` keys. Override methods in a subclass. Keep replaceable callbacks in function-valued fields. Setters and ordinary data fields remain writable.
+
+When passing or returning an object, preserve its method signatures. A method such as `run(): number` can satisfy another method signature or `readonly run: () => number`. A writable `run: () => number` would allow callers to replace the method, so the checker reports the conversion itself.
 
 Emitters can construct `new DispatchPlan(program.getTypeChecker(), sources)` once per program. `plan.isIntermediate(declaration)` identifies internal base classes used only for inheritance, types or ordinary `instanceof`. A constructor passed to a factory, exported, stored or constructed retains its inherited slots. The plan preserves the prototype chain and assumes the emitter has checked `StaticDispatch.violates`.
 

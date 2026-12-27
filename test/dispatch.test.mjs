@@ -58,7 +58,46 @@ test('typed method writes through aliases, assignments and destructuring match t
     'const record = { run: fn }; record.run = fn;',
     'const local = {assign(a: Base, b: Shape) {}}; local.assign(item, {run: fn});',
   )
+  checkDispatch(lines, rejected)
+})
+
+test('method identity survives typed boundaries without forbidding callback fields', () => {
+  const lines = [
+    'class Base { run() { return 1 } static run() { return 2 } }',
+    'class Child extends Base {}',
+    'interface Method { run(): number }',
+    'interface View { readonly run: () => number }',
+    'interface Slot { run: () => number }',
+    'class Callback { run = () => 4 }',
+    'const item = new Child(), incoming: Method = item, alias = item',
+    'function create() { return item }',
+    'function take(value: Slot) { value.run = () => 5 }',
+    'let slot: Slot = {run: () => 0}',
+    'const values: Slot[] = []',
+    'const field = new Callback()',
+    'take(field); field.run = () => 6; take(slot);',
+  ]
+  const rejected = []
+  for (const [i, source] of ['Base','Child','item','alias','incoming','new Child()','create()'].entries()) {
+    lines.push(`const view${i}: View = ${source}, method${i}: Method = ${source}, frozen${i}: Readonly<Slot> = ${source};`)
+    for (const assignment of [
+      `const init${i}: Slot = ${source}`,
+      `const data${i}: Callback = ${source}`,
+      `slot = ${source}`,
+      `take(${source})`,
+      `values.push(${source})`,
+      `function result${i}(): Slot { return ${source} }`,
+      `const outer${i}: { child: Slot } = { child: ${source} }`,
+      `const nested${i}: Slot = (${source})`,
+      `const branch${i}: Slot = true ? ${source} : item`,
+    ]) rejected.push(lines.push(assignment + ';'))
+  }
+  checkDispatch(lines, rejected, true)
+})
+
+function checkDispatch(lines, rejected, valid = false) {
   const { source, program, checker } = compile(lines)
+  if (valid) assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d => d.messageText), [])
   const found = []
   function visit(node) {
     if (StaticDispatch.violates(node, () => checker))
@@ -80,7 +119,7 @@ test('typed method writes through aliases, assignments and destructuring match t
     messages.filter((m) => m.ruleId === StaticDispatch.rule).map((m) => m.line),
     rejected,
   )
-})
+}
 
 test('a base is intermediate only while its class value stays internal', () => {
   const lines = ['export class Root { run() { return 1 } }']

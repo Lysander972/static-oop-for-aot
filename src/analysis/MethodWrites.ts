@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { isPropertyReadonlyInType } from 'ts-api-utils'
 import { Expression } from './Expression.js'
 
 /** Distinguish method declarations from writable data, including function-valued fields. */
@@ -24,9 +25,55 @@ export class MethodWrites {
         node.operator === ts.SyntaxKind.MinusMinusToken)
     )
       return MethodWrites.target(node.operand, checker)
-    if (ts.isCallExpression(node) && node.arguments.length > 1 && !ts.isDecorator(node.parent))
-      return MethodWrites.assign(node, checker())
-    return false
+    if (
+      ts.isCallExpression(node) &&
+      node.arguments.length > 1 &&
+      !ts.isDecorator(node.parent) &&
+      MethodWrites.assign(node, checker())
+    )
+      return true
+    return (
+      ts.isExpression(node) &&
+      MethodWrites.isValue(node) &&
+      MethodWrites.writableView(node, checker())
+    )
+  }
+
+  private static isValue(node: ts.Expression): boolean {
+    const parent = node.parent
+    if (
+      ts.isVariableDeclaration(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isPropertyAssignment(parent)
+    )
+      return parent.initializer === node
+    if (ts.isBinaryExpression(parent))
+      return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node
+    if (ts.isCallExpression(parent) || ts.isNewExpression(parent))
+      return parent.expression !== node && !ts.isDecorator(parent.parent)
+    return (
+      ts.isReturnStatement(parent) ||
+      ts.isShorthandPropertyAssignment(parent) ||
+      ts.isArrayLiteralExpression(parent) ||
+      (ts.isArrowFunction(parent) && parent.body === node)
+    )
+  }
+
+  // Check where a method loses its identity. Later writes see only the field type.
+  private static writableView(node: ts.Expression, checker: ts.TypeChecker): boolean {
+    const target = checker.getContextualType(node)
+    if (!target || !(target.flags & (ts.TypeFlags.Object | ts.TypeFlags.UnionOrIntersection)))
+      return false
+    const source = checker.getTypeAtLocation(node)
+    if (source === target) return false
+    return (target.isUnion() ? target.types : [target]).some(type =>
+      type.getProperties().some(field =>
+        field.declarations?.some(d => ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) &&
+        MethodWrites.method(source, field.name) &&
+        !isPropertyReadonlyInType(type, field.escapedName, checker),
+      ),
+    )
   }
 
   private static target(input: ts.Expression, checker: () => ts.TypeChecker): boolean {

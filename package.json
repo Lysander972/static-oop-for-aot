@@ -1,6 +1,6 @@
 {
   "name": "static-oop-for-aot",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Static OOP TypeScript lint rules for AOT-friendly class layouts, explicit types and checked exceptions",
   "license": "MIT",
   "repository": {
@@ -28,8 +28,9 @@
   "dependencies": {
     "@bloodyowl/boxed": "3.5.0",
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
-    "@lilysandros/checked-exceptions": "https://github.com/Lysander972/checked-exceptions/releases/download/v0.1.0/lilysandros-checked-exceptions-0.1.0.tgz",
-    "eslint-plugin-unicorn": "74.0.0"
+    "@lilysandros/checked-exceptions": "0.1.0",
+    "eslint-plugin-unicorn": "74.0.0",
+    "ts-api-utils": "2.5.0"
   },
   "peerDependencies": {
     "eslint": "^10.10.0",
