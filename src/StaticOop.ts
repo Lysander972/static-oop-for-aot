@@ -4,7 +4,7 @@ export interface RestrictedSelector {
   readonly message: string
 }
 
-export class JavaStyle {
+export class StaticOop {
   private constructor() {}
 
   public static readonly rules: Linter.RulesRecord = {
@@ -150,7 +150,7 @@ export class JavaStyle {
       {
         selector:
           ':matches(FunctionExpression, ArrowFunctionExpression, TSMethodSignature, TSFunctionType) > Identifier.params > TSTypeAnnotation > TSTypeReference' +
-          JavaStyle.attributes(['typeName.name'], ['Array', 'Map', 'Set']),
+          StaticOop.attributes(['typeName.name'], ['Array', 'Map', 'Set']),
         message: '集合输入必须使用 ReadonlyArray、ReadonlyMap 或 ReadonlySet。',
       },
       {
@@ -164,11 +164,11 @@ export class JavaStyle {
     const namedFailure: RestrictedSelector = {
       selector: [
         ':matches(NewExpression, CallExpression)' +
-          JavaStyle.attributes(['callee.name'], bareErrors),
+          StaticOop.attributes(['callee.name'], bareErrors),
         'MemberExpression' +
-          JavaStyle.attributes(['object.name'], ['globalThis', 'global', 'window', 'self']) +
-          JavaStyle.attributes(['property.name', 'property.value'], bareErrors),
-        'VariableDeclarator' + JavaStyle.attributes(['init.name'], bareErrors),
+          StaticOop.attributes(['object.name'], ['globalThis', 'global', 'window', 'self']) +
+          StaticOop.attributes(['property.name', 'property.value'], bareErrors),
+        'VariableDeclarator' + StaticOop.attributes(['init.name'], bareErrors),
       ].join(', '),
       message: '使用可按类型或代码识别的具名异常，并将诊断信息、上下文及原始原因分字段保存。',
     }

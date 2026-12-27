@@ -2,10 +2,12 @@ import ts from 'typescript'
 import { StaticRules } from './StaticRules.js'
 
 /** Shared by the ESLint preset and emitters that depend on stable class layouts. */
+export const pluginNamespace = 'static-oop'
+
 export class StaticDispatch {
   private constructor() {}
 
-  public static readonly rule = 'java-style/no-reflection'
+  public static readonly rule = pluginNamespace + '/no-reflection'
   public static readonly message =
     '禁止动态基类、装饰器、原型反射和自定义 instanceof；使用具名类、静态继承和方法重写。'
 

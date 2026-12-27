@@ -2,26 +2,28 @@ import type { Linter } from 'eslint'
 import tseslint from 'typescript-eslint'
 import unicorn from 'eslint-plugin-unicorn'
 import eslintComments from '@eslint-community/eslint-plugin-eslint-comments'
-import { JavaStyle } from './JavaStyle.js'
-import { createPlugin, type JavaStyleOptions } from './JavaStylePlugin.js'
+import { StaticOop } from './StaticOop.js'
+import { createPlugin, type StaticOopOptions } from './StaticOopPlugin.js'
+import { pluginNamespace } from './StaticDispatch.js'
 
-export type { JavaStyleOptions }
-export { StaticDispatch } from './StaticDispatch.js'
+export type { StaticOopOptions }
+export { pluginNamespace, StaticDispatch } from './StaticDispatch.js'
 const plugin = createPlugin({})
 const typescript = ['**/*.{ts,tsx,mts,cts}']
+const rule = (name: string): string => pluginNamespace + '/' + name
 
-export function javaStyle(options?: JavaStyleOptions): Linter.Config[] {
+export function staticOop(options?: StaticOopOptions): Linter.Config[] {
   const current = options ? createPlugin(options) : plugin
   const implementation = options?.files ?? typescript
   const typed = options?.typed ?? true
-  const rules = Object.fromEntries(Object.keys(current.rules).map(name => ['java-style/' + name, 'error' as const]))
+  const rules = Object.fromEntries(Object.keys(current.rules).map(name => [rule(name), 'error' as const]))
   const configs: Linter.Config[] = [
     {
-      name: 'java-style/plugins',
-      plugins: { 'java-style': current, unicorn, 'eslint-comments': eslintComments },
+      name: rule('plugins'),
+      plugins: { [pluginNamespace]: current, unicorn, 'eslint-comments': eslintComments },
     },
     {
-      name: 'java-style/typescript',
+      name: rule('typescript'),
       files: typescript,
       languageOptions: {
         parser: tseslint.parser,
@@ -29,31 +31,31 @@ export function javaStyle(options?: JavaStyleOptions): Linter.Config[] {
       },
       plugins: {'@typescript-eslint': tseslint.plugin},
       rules: {
-        ...JavaStyle.rules,
+        ...StaticOop.rules,
         'eslint-comments/no-use': ['error', { allow: ['eslint-disable-next-line'] }],
         'eslint-comments/require-description': 'error',
-        'java-style/declarations': 'error',
-        'java-style/no-type-assertion': 'error',
-        'java-style/named-exports': 'error',
-        'java-style/no-union': 'error',
+        [rule('declarations')]: 'error',
+        [rule('no-type-assertion')]: 'error',
+        [rule('named-exports')]: 'error',
+        [rule('no-union')]: 'error',
       },
     },
     {
-      name: 'java-style/fallback',
+      name: rule('fallback'),
       files: [...implementation, ...(options?.tests ?? [])],
-      rules: {'java-style/require-fallback-reason': 'error'},
+      rules: {[rule('require-fallback-reason')]: 'error'},
     },
     {
-      name: 'java-style/implementation',
+      name: rule('implementation'),
       files: [...implementation],
       rules: {
         ...rules,
-        ...JavaStyle.catchRules(options?.errorClassNames),
+        ...StaticOop.catchRules(options?.errorClassNames),
         'unicorn/no-useless-fallback-in-spread': 'error',
         ...(!typed && {
-          'java-style/checked-exceptions': 'off',
-          'java-style/list-subscript': 'off',
-          'java-style/no-redundant-option': 'off',
+          [rule('checked-exceptions')]: 'off',
+          [rule('list-subscript')]: 'off',
+          [rule('no-redundant-option')]: 'off',
         }),
       },
     },
@@ -63,6 +65,6 @@ export function javaStyle(options?: JavaStyleOptions): Linter.Config[] {
 }
 
 const eslintPlugin: ReturnType<typeof createPlugin> & {configs: {recommended: Linter.Config[]}} =
-  Object.assign(plugin, { configs: { recommended: javaStyle() } })
+  Object.assign(plugin, { configs: { recommended: staticOop() } })
 
 export default eslintPlugin

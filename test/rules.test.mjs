@@ -1,4 +1,4 @@
-import plugin, { javaStyle, StaticDispatch } from 'ts-java-rules'
+import plugin, { staticOop, StaticDispatch } from 'static-oop-for-aot'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve } from 'node:path'
@@ -22,10 +22,10 @@ const options = {
   parserOptions: { programs: [program] },
   exceptionRoot: { file: 'test/sample.ts', name: 'DomainError' },
 }
-const messages = linter.verify(file.text, javaStyle(options), fileName)
-const select = (rule, result = messages) => result.filter(item => item.ruleId === 'java-style/' + rule)
+const messages = linter.verify(file.text, staticOop(options), fileName)
+const select = (rule, result = messages) => result.filter(item => item.ruleId === 'static-oop/' + rule)
 function lint(source, settings = {}) {
-  return linter.verify(source, javaStyle({ typed: false, ...settings }), 'sample.ts')
+  return linter.verify(source, staticOop({ typed: false, ...settings }), 'sample.ts')
 }
 
 test('one flat config reports type, catch, throws, index and Option violations', () => {
@@ -47,7 +47,7 @@ test('one flat config reports type, catch, throws, index and Option violations',
 })
 
 test('invalid exception configuration fails instead of skipping analysis', () => {
-  assert.throws(() => linter.verify(file.text, javaStyle({...options,exceptionRoot: {file:'test/sample.ts',name:'Missing'}}), fileName), /Missing exception class/)
+  assert.throws(() => linter.verify(file.text, staticOop({...options,exceptionRoot: {file:'test/sample.ts',name:'Missing'}}), fileName), /Missing exception class/)
 })
 
 test('ESLint controls the namespace, severity and suppression', () => {
@@ -132,7 +132,7 @@ test('the emitter and preset use the same typed dispatch checks across aliases',
   }
   visit(input)
   assert.deepEqual(lines, [3, 4, 5, 6, 7])
-  const result = linter.verify(source, javaStyle({parserOptions: {programs: [typed]}}), fileName)
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [typed]}}), fileName)
   assert.deepEqual(select('no-reflection', result).map(item => item.line), lines)
 })
 
@@ -178,7 +178,7 @@ test('a clearing write in a second file prevents a redundant Option report', () 
   const writer = fileURLToPath(new URL('./writer.ts', import.meta.url))
   const shared = ts.createProgram([writer, fileName],program.getCompilerOptions())
   assert.deepEqual(ts.getPreEmitDiagnostics(shared).map(d=>d.messageText),[])
-  const result = linter.verify(file.text,javaStyle({...options,parserOptions:{programs:[shared]}}),fileName)
+  const result = linter.verify(file.text,staticOop({...options,parserOptions:{programs:[shared]}}),fileName)
   assert.deepEqual(select('no-redundant-option',result).map(d=>d.message),
     ['constant','name'].map(name=>'字段 '+name+' 的所有写入均有值，移除 Option 包装。'))
 })
@@ -195,7 +195,7 @@ test('the recommended preset works without a consumer rule registration', () => 
 test('a relative filename uses the configured ESLint cwd when matching a baseline', () => {
   const source = 'interface Input { key: string | number }'
   const child = new Linter({cwd: fileURLToPath(new URL('./', import.meta.url))})
-  const config = javaStyle({typed: false, baseline: new Map([['moved.ts', source]])})
+  const config = staticOop({typed: false, baseline: new Map([['moved.ts', source]])})
   assert.deepEqual(select('no-union', child.verify(source, config, 'moved.ts')), [])
   assert.equal(select('no-union', child.verify(source.replace('key', 'id'), config, 'moved.ts')).length, 1)
 })

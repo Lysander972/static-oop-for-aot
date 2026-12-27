@@ -1,11 +1,11 @@
 {
-  "name": "ts-java-rules",
+  "name": "static-oop-for-aot",
   "version": "0.3.0",
-  "description": "Java-style TypeScript rules for explicit types, checked exceptions and optional fields",
+  "description": "Static OOP TypeScript lint rules for AOT-friendly class layouts, explicit types and checked exceptions",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Lysander972/ts-java-rules.git"
+    "url": "git+https://github.com/Lysander972/static-oop-for-aot.git"
   },
   "type": "module",
   "files": [
@@ -46,6 +46,8 @@
     "eslint",
     "eslintplugin",
     "typescript",
+    "static-oop",
+    "aot",
     "checked-exceptions"
   ]
 }

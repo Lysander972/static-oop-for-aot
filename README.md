@@ -1,26 +1,26 @@
-# ts-java-rules
+# static-oop-for-aot
 
-An ESLint flat config for Java-style TypeScript. Install it alongside ESLint, TypeScript and typescript-eslint.
+An ESLint flat config for static OOP TypeScript aimed at AOT compilation. Install it alongside ESLint, TypeScript and typescript-eslint.
 
 ```sh
-npm install -D ts-java-rules eslint typescript typescript-eslint
+npm install -D static-oop-for-aot eslint typescript typescript-eslint
 ```
 
 In a project with a tsconfig.json, use one entry in eslint.config.mjs.
 
 ```js
-import java from 'ts-java-rules'
+import plugin from 'static-oop-for-aot'
 
-export default [ ...java.configs.recommended ]
+export default [ ...plugin.configs.recommended ]
 ```
 
 To check a specific exception hierarchy, use the configurable preset.
 
 ```js
-import { javaStyle } from 'ts-java-rules'
+import { staticOop } from 'static-oop-for-aot'
 
 export default [
-  ...javaStyle({
+  ...staticOop({
     files: ['src/**/*.ts'],
     exceptionRoot: { file: 'src/errors.ts', name: 'AppError' },
   }),
@@ -29,9 +29,9 @@ export default [
 
 Run ESLint normally. The preset uses the TypeScript project service by default. You can supply parserOptions to share an existing project. The default exception root is Error. A configured root must resolve to a class in that project.
 
-The java-style rules check explicit types, class identity, immutable inputs, dictionary contracts, union types, static access and list indexing. Checked exceptions flow through calls, JSDoc @throws contracts and typed catch branches. The catch chain must end by rethrowing the original binding. Optional fields use @bloodyowl/boxed by default. The optional optionContract describes the declaration suffix and constructors of another Option implementation. Each nullish default requires a reason on its owning declaration via @fallback.
+The rules keep class identity, member access and exception flow static so an AOT compiler can see every dispatch. They check explicit types, named class layouts, immutable inputs, dictionary contracts, union types, static access and list indexing. Checked exceptions flow through calls, JSDoc @throws contracts and typed catch branches. The catch chain must end by rethrowing the original binding. Optional fields use @bloodyowl/boxed by default. The optional optionContract describes the declaration suffix and constructors of another Option implementation. Each nullish default requires a reason on its owning declaration via @fallback.
 
-`java-style/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Class expressions, decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
+`static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Class expressions, decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
 
 Use standard ESLint rules to override severity or disable an individual check. The preset includes Unicorn and ESLint Comments. The optional baseline is a map of project-relative paths to previous source text. Without it, checks apply to all declarations. The typed option defaults to true. Setting it to false is for syntax-only use without a TypeScript project.
 

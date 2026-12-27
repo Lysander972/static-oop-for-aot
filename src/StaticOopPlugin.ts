@@ -5,12 +5,12 @@ import { AccessRules } from './AccessRules.js'
 import { CheckedExceptionRules } from './CheckedExceptionRules.js'
 import { FallbackRule } from './FallbackRule.js'
 import { FieldPresence, type OptionContract } from './FieldPresence.js'
-import { JavaStyle, type RestrictedSelector } from './JavaStyle.js'
+import { StaticOop, type RestrictedSelector } from './StaticOop.js'
 import { JsDocExempt } from './JsDocExempt.js'
 import { StaticRules, StyleRule } from './StaticRules.js'
 import { TypeRules } from './TypeRules.js'
 
-export interface JavaStyleOptions {
+export interface StaticOopOptions {
   files?: readonly string[]
   tests?: readonly string[]
   typed?: boolean
@@ -68,7 +68,7 @@ function typed(context: Rule.RuleContext): ts.Program {
   return program
 }
 
-function exceptionType(program: ts.Program, cwd: string, root: JavaStyleOptions['exceptionRoot']): ts.Type {
+function exceptionType(program: ts.Program, cwd: string, root: StaticOopOptions['exceptionRoot']): ts.Type {
   const checker = program.getTypeChecker()
   if (!root) {
     const error = checker.resolveName('Error', undefined, ts.SymbolFlags.Type, false)
@@ -88,8 +88,8 @@ function isolatedChecker(file: ts.SourceFile): ts.TypeChecker {
   return ts.createProgram([file.fileName], options, host).getTypeChecker()
 }
 
-export function createPlugin(options: JavaStyleOptions) {
-  const syntax = JavaStyle.syntax(options.topLevelExceptions, options.exportExceptions)
+export function createPlugin(options: StaticOopOptions) {
+  const syntax = StaticOop.syntax(options.topLevelExceptions, options.exportExceptions)
   const exceptions = new WeakMap<ts.Program, CheckedExceptionRules>()
   const fields = new WeakMap<ts.Program, ReturnType<typeof FieldPresence.check>>()
   const paths = new Set(options.files)
@@ -126,7 +126,7 @@ export function createPlugin(options: JavaStyleOptions) {
     })
   })
   return {
-    meta: {name: 'ts-java-rules', version: '0.3.0'},
+    meta: {name: 'static-oop-for-aot', version: '0.3.0'},
     rules: {
       'declarations': syntaxRule(...syntax.restrictedSyntax),
       'no-type-assertion': syntaxRule(syntax.typeAssertion),
