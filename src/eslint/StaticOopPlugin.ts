@@ -1,27 +1,29 @@
+import { exceptionType, isolatedChecker, type ExceptionRoot } from '../analysis/TypeInformation.js'
 import ts from 'typescript'
 import { relative, resolve, matchesGlob } from 'node:path'
 import type { Rule, Linter } from 'eslint'
-import { AccessRules } from './AccessRules.js'
-import { CheckedExceptionRules } from './CheckedExceptionRules.js'
-import { FallbackRule } from './FallbackRule.js'
-import { FieldPresence, type OptionContract } from './FieldPresence.js'
+import { AccessRules } from '../rules/AccessRules.js'
+import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
+import { FallbackRule } from '../rules/FallbackRule.js'
+import { FieldPresence, type OptionContract } from '../rules/FieldPresence.js'
 import { StaticOop, type RestrictedSelector } from './StaticOop.js'
-import { JsDocExempt } from './JsDocExempt.js'
-import { StaticRules, StyleRule } from './StaticRules.js'
-import { TypeRules } from './TypeRules.js'
+import { JsDocExempt } from '../analysis/JsDocExempt.js'
+import { StaticRules, StyleRule } from '../rules/StaticRules.js'
+import { TypeRules } from '../rules/TypeRules.js'
 
-export interface StaticOopOptions {
+export interface PluginOptions {
   files?: readonly string[]
   tests?: readonly string[]
   typed?: boolean
   parserOptions?: Linter.ParserOptions
-  exceptionRoot?: { file: string; name: string }
+  exceptionRoot?: ExceptionRoot
   errorClassNames?: readonly { name: string; argumentPosition: number }[]
   optionContract?: OptionContract
   baseline?: ReadonlyMap<string, string>
   strict?: boolean
   topLevelExceptions?: string
   exportExceptions?: string
+  allowDefaultFunction?: boolean
   dictionaryTag?: string
   externalInputTag?: string
   modulePathTag?: string
@@ -68,28 +70,8 @@ function typed(context: Rule.RuleContext): ts.Program {
   return program
 }
 
-function exceptionType(program: ts.Program, cwd: string, root: StaticOopOptions['exceptionRoot']): ts.Type {
-  const checker = program.getTypeChecker()
-  if (!root) {
-    const error = checker.resolveName('Error', undefined, ts.SymbolFlags.Type, false)
-    if (!error) throw new TypeError('The TypeScript project must include the Error declaration.')
-    return checker.getDeclaredTypeOfSymbol(error)
-  }
-  const file = program.getSourceFile(resolve(cwd, root.file))
-  const declaration = file?.statements.filter(ts.isClassDeclaration).find(cls => cls.name?.text === root.name)
-  if (!declaration?.name) throw new TypeError('Missing exception class ' + root.name + ' in ' + root.file)
-  return checker.getTypeAtLocation(declaration.name)
-}
-
-function isolatedChecker(file: ts.SourceFile): ts.TypeChecker {
-  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] }
-  const host = ts.createCompilerHost(options)
-  host.getSourceFile = name => name === file.fileName ? file : undefined
-  return ts.createProgram([file.fileName], options, host).getTypeChecker()
-}
-
-export function createPlugin(options: StaticOopOptions) {
-  const syntax = StaticOop.syntax(options.topLevelExceptions, options.exportExceptions)
+export function createPlugin(options: PluginOptions) {
+  const syntax = StaticOop.syntax(options.topLevelExceptions, options.exportExceptions, options.allowDefaultFunction)
   const exceptions = new WeakMap<ts.Program, CheckedExceptionRules>()
   const fields = new WeakMap<ts.Program, ReturnType<typeof FieldPresence.check>>()
   const paths = new Set(options.files)

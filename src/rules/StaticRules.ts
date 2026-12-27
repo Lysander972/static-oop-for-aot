@@ -1,3 +1,4 @@
+import { Expression } from '../analysis/Expression.js'
 import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 
@@ -182,9 +183,9 @@ export class StaticRules {
   }
 
   private static matchesException(expression: ts.Expression, binding: string): boolean {
-    const value: ts.Expression = StaticRules.memberExpression(expression)
+    const value: ts.Expression = Expression.memberExpression(expression)
     if (!ts.isBinaryExpression(value)) return false
-    const subject: ts.Expression = StaticRules.memberExpression(value.left)
+    const subject: ts.Expression = Expression.memberExpression(value.left)
     return (
       value.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
       ts.isIdentifier(subject) &&
@@ -201,18 +202,5 @@ export class StaticRules {
       !ts.isLiteralTypeNode(index) ||
       (!ts.isStringLiteral(index.literal) && !ts.isNumericLiteral(index.literal))
     )
-  }
-
-  public static memberExpression(this: void, expression: ts.Expression): ts.Expression {
-    let value: ts.Expression = expression
-    while (
-      ts.isParenthesizedExpression(value) ||
-      ts.isAsExpression(value) ||
-      ts.isTypeAssertionExpression(value) ||
-      ts.isNonNullExpression(value) ||
-      ts.isSatisfiesExpression(value)
-    )
-      value = value.expression
-    return value
   }
 }

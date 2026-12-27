@@ -199,3 +199,42 @@ test('a relative filename uses the configured ESLint cwd when matching a baselin
   assert.deepEqual(select('no-union', child.verify(source, config, 'moved.ts')), [])
   assert.equal(select('no-union', child.verify(source.replace('key', 'id'), config, 'moved.ts')).length, 1)
 })
+
+test('switches apply across scopes, retain other diagnostics and never mutate the preset', () => {
+  const code = 'const value: any = x as any'
+  const rules = { 'static-oop/no-type-assertion': false, 'static-oop/declarations': false }
+  const result = lint(code, {rules})
+  assert.deepEqual(select('no-type-assertion', result), [])
+  assert.deepEqual(select('declarations', result), [])
+  assert.ok(select('no-any', result).length)
+  assert.equal(select('no-type-assertion', lint(code)).length, 1)
+  assert.throws(() => staticOop({rules: {'static-oop/typo': true}}), /typo/)
+  assert.throws(() => staticOop({rules: {'no-eval': 'off'}}), /no-eval/)
+  assert.ok(lint('eval("a")').some(m => m.ruleId === 'no-eval'))
+  assert.ok(!lint('eval("a")', {rules: {'no-eval': false}}).some(m => m.ruleId === 'no-eval'))
+  assert.ok(lint(code, {rules: 'all'}).some(m => m.ruleId === '@typescript-eslint/no-unused-vars'))
+  assert.ok(lint(code, {rules: 'all'}).every(m => !m.fatal))
+})
+
+test('allowing a default page function keeps other declarations checked', () => {
+  const result = lint('export default function Page() {}\nfunction extra() {}', {
+    topLevelExceptions: ':not(ExportDefaultDeclaration)',
+    allowDefaultFunction: true,
+  })
+  assert.deepEqual([...new Set(select('declarations', result).map(m => m.line))], [2])
+})
+
+test('all covers every registered rule and a single switch disables every occurrence', () => {
+  const preset = staticOop({ rules: 'all' })
+  const rules = preset.flatMap(entry => Object.entries(entry.rules ?? {}))
+  const ids = new Set(rules.map(([id]) => id))
+  for (const name of Object.keys(plugin.rules)) assert.ok(ids.has('static-oop/' + name))
+  for (const [id, setting] of rules)
+    assert.equal(Array.isArray(setting) ? setting[0] : setting, 'error', id)
+  for (const id of ids) {
+    const scoped = staticOop({ rules: { [id]: false } })
+    for (const entry of scoped) {
+      if (entry.rules && Object.hasOwn(entry.rules, id)) assert.equal(entry.rules[id], 'off', id)
+    }
+  }
+})

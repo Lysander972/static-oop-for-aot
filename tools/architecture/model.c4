@@ -1,0 +1,47 @@
+specification {
+  element system
+  element container
+  tag tool
+  tag onboarding
+}
+
+model {
+  project = system 'static-oop-for-aot' {
+    #tool
+    description '面向 AOT 的 TypeScript 风格检查。'
+    metadata {
+      checks 'selfcheck'
+      sourcePath 'src'
+      files [
+        'tools/architecture/**/*.c4', 'tsconfig.json', 'package.json', 'package-lock.json',
+        'README.md', 'LICENSE', 'test/', '.gitignore', '.github/**', 'eslint.config.mjs',
+        'maker.json', '.maker-mcp/'
+      ]
+    }
+
+    api = container 'api' {
+      #tool
+      description '公开预设和编译器接口。'
+      metadata {
+        sourcePath 'src'
+        entries ['src/index.ts']
+        files ['src/index.ts']
+      }
+    }
+  }
+
+  project.api -> project.eslint '生成检查配置'
+  project.api -> project.analysis '导出静态分派'
+  project.eslint -> project.rules '执行语义规则'
+  project.eslint -> project.analysis '提取类型和注释'
+  project.rules -> project.analysis '使用静态分派与表达式分析'
+}
+
+views {
+  view index {
+    #onboarding
+    title '源码分层和依赖方向'
+    include project, project.api, project.rules, project.analysis, project.eslint
+    autoLayout LeftRight
+  }
+}

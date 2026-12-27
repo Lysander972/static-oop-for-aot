@@ -7,7 +7,7 @@ export interface RestrictedSelector {
 export class StaticOop {
   private constructor() {}
 
-  public static readonly rules: Linter.RulesRecord = {
+  public static readonly rules = {
       'no-eval': 'error',
       'no-constant-binary-expression': 'error',
       'no-duplicate-case': 'error',
@@ -77,11 +77,11 @@ export class StaticOop {
     ],
     '@typescript-eslint/no-unnecessary-condition': 'error',
     '@typescript-eslint/no-non-null-assertion': 'error',
-  }
+  } satisfies Linter.RulesRecord
 
   public static catchRules(
     errorClassNames: readonly { name: string; argumentPosition: number }[] = [],
-  ): Linter.RulesRecord {
+  ) {
     return {
       'no-empty': ['error', { allowEmptyCatch: false }],
       'no-useless-catch': 'error',
@@ -92,10 +92,10 @@ export class StaticOop {
           ...(errorClassNames.length ? { errorClassNames } : {}),
         },
       ],
-    }
+    } satisfies Linter.RulesRecord
   }
 
-  public static syntax(topLevelExceptions: string = '', exportExceptions: string = '') {
+  public static syntax(topLevelExceptions: string = '', exportExceptions: string = '', allowDefaultFunction = false) {
     const bareErrors: readonly string[] = [
       'Error',
       'AggregateError',
@@ -113,7 +113,7 @@ export class StaticOop {
       message: '直接导出 class、interface、enum 或 type 别名。',
     }
     const standaloneFunction: RestrictedSelector = {
-      selector: 'FunctionDeclaration',
+      selector: allowDefaultFunction ? 'FunctionDeclaration:not(ExportDefaultDeclaration > FunctionDeclaration)' : 'FunctionDeclaration',
       message: '函数行为放入类方法。',
     }
     const typeAssertion: RestrictedSelector = {

@@ -1,7 +1,7 @@
 import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
-import { StaticRules } from './StaticRules.js'
-import { StaticDispatch } from './StaticDispatch.js'
+import { Expression } from '../analysis/Expression.js'
+import { StaticDispatch } from '../analysis/StaticDispatch.js'
 
 export class AccessRules {
   private constructor() {}
@@ -20,7 +20,7 @@ export class AccessRules {
     const checker: ts.TypeChecker = program.getTypeChecker()
     const visit: (node: ts.Node) => void = (node: ts.Node): void => {
       if (ts.isElementAccessExpression(node)) {
-        const key: ts.Expression = StaticRules.memberExpression(node.argumentExpression)
+        const key: ts.Expression = Expression.memberExpression(node.argumentExpression)
         const type: ts.Type = checker.getTypeAtLocation(node.argumentExpression)
         if (
           !AccessRules.isProtocolKey(key) &&
@@ -105,7 +105,7 @@ export class AccessRules {
         AccessRules.checksMemberPresence(node)
       )
     if (ts.isElementAccessExpression(node)) {
-      const key: ts.Expression = StaticRules.memberExpression(node.argumentExpression)
+      const key: ts.Expression = Expression.memberExpression(node.argumentExpression)
       if (ts.isNumericLiteral(key) || AccessRules.isProtocolKey(key)) return false
       const checker = getChecker(sourceFile)
       return !AccessRules.isNumericIndex(
@@ -115,7 +115,7 @@ export class AccessRules {
     }
     if (ts.isComputedPropertyName(node))
       return (
-        !AccessRules.isProtocolKey(StaticRules.memberExpression(node.expression)) &&
+        !AccessRules.isProtocolKey(Expression.memberExpression(node.expression)) &&
         !AccessRules.isReferenceTrackerKey(node.expression, sourceFile)
       )
     if (ts.isPropertyAccessExpression(node)) {
@@ -123,7 +123,7 @@ export class AccessRules {
       return (
         ['hasOwnProperty', 'propertyIsEnumerable', 'isPrototypeOf'].includes(name) ||
         (AccessRules.objectReflection.has(name) &&
-          AccessRules.isObjectConstructor(StaticRules.memberExpression(node.expression)))
+          AccessRules.isObjectConstructor(Expression.memberExpression(node.expression)))
       )
     }
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
@@ -134,7 +134,7 @@ export class AccessRules {
         AccessRules.objectReflection.has(name.text) &&
         ts.isVariableDeclaration(binding) &&
         !!binding.initializer &&
-        AccessRules.isObjectConstructor(StaticRules.memberExpression(binding.initializer))
+        AccessRules.isObjectConstructor(Expression.memberExpression(binding.initializer))
       )
     }
     return (
@@ -144,7 +144,7 @@ export class AccessRules {
         (range): boolean => node.pos >= range.start && node.end <= range.end,
       ) &&
       !!node.arguments[0] &&
-      !ts.isStringLiteralLike(StaticRules.memberExpression(node.arguments[0]))
+      !ts.isStringLiteralLike(Expression.memberExpression(node.arguments[0]))
     )
   }
 
@@ -159,7 +159,7 @@ export class AccessRules {
     )
       return false
     const operands: readonly ts.Expression[] = [node.left, node.right].map(
-      StaticRules.memberExpression,
+      Expression.memberExpression,
     )
     const missing: boolean = operands.some(
       (operand: ts.Expression): boolean =>
@@ -172,7 +172,7 @@ export class AccessRules {
     if (missing) return true
     return operands.some((operand: ts.Expression): boolean => {
       if (ts.isTypeOfExpression(operand)) {
-        const value: ts.Expression = StaticRules.memberExpression(operand.expression)
+        const value: ts.Expression = Expression.memberExpression(operand.expression)
         return (
           capability &&
           (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))

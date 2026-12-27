@@ -20,7 +20,10 @@
   "scripts": {
     "prepare": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "check:style": "eslint src",
+    "check:architecture": "requirements-trace architecture",
+    "check": "npm run build && npm run check:architecture && npm run check:style"
   },
   "dependencies": {
     "@bloodyowl/boxed": "3.5.0",
@@ -33,6 +36,7 @@
     "typescript-eslint": "^8.69.0"
   },
   "devDependencies": {
+    "@lilysandros/requirements-trace": "0.4.3",
     "prettier": "3.8.1",
     "@types/node": "24.10.1",
     "typescript": "6.0.3",

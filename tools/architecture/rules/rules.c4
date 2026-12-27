@@ -1,0 +1,12 @@
+model {
+  extend project {
+    rules = container 'rules' {
+      #tool
+      description '检查声明、类型、访问、异常和字段写入。'
+      metadata {
+        sourcePath 'src/rules'
+        files ['src/rules/**/*.ts']
+      }
+    }
+  }
+}

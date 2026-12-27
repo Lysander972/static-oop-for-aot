@@ -1,0 +1,12 @@
+model {
+  extend project {
+    eslint = container 'eslint' {
+      #tool
+      description '注册 ESLint 插件并适配规则上下文。'
+      metadata {
+        sourcePath 'src/eslint'
+        files ['src/eslint/**/*.ts']
+      }
+    }
+  }
+}

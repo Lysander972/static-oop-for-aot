@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { StaticRules } from './StaticRules.js'
+import { Expression } from './Expression.js'
 
 /** Shared by the ESLint preset and emitters that depend on stable class layouts. */
 export const pluginNamespace = 'static-oop'
@@ -39,7 +39,7 @@ export class StaticDispatch {
     if (ts.isPropertyAccessExpression(node))
       return StaticDispatch.member(node.name.text, node.expression, checker)
     if (ts.isElementAccessExpression(node)) {
-      const key = StaticRules.memberExpression(node.argumentExpression)
+      const key = Expression.memberExpression(node.argumentExpression)
       if (ts.isStringLiteralLike(key))
         return StaticDispatch.member(key.text, node.expression, checker)
       if (ts.isNumericLiteral(key)) return false
@@ -92,7 +92,7 @@ export class StaticDispatch {
       !StaticDispatch.prototypeOperations.has(name)
     )
       return false
-    const owner = ts.isExpression(receiver) ? StaticRules.memberExpression(receiver) : receiver
+    const owner = ts.isExpression(receiver) ? Expression.memberExpression(receiver) : receiver
     const type = checker().getTypeAtLocation(owner)
     if (name === 'prototype')
       return (
@@ -119,7 +119,7 @@ export class StaticDispatch {
   }
 
   private static fixedBase(expression: ts.Expression, checker: ts.TypeChecker): boolean {
-    const base = StaticRules.memberExpression(expression)
+    const base = Expression.memberExpression(expression)
     if (!ts.isIdentifier(base) && !ts.isPropertyAccessExpression(base)) return false
     let symbol = checker.getSymbolAtLocation(base)
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
