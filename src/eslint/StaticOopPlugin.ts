@@ -1,11 +1,11 @@
-import { exceptionType, isolatedChecker, type ExceptionRoot } from '../analysis/TypeInformation.js'
+import { isolatedChecker } from '../analysis/TypeInformation.js'
 import ts from 'typescript'
 import { relative, resolve, matchesGlob } from 'node:path'
 import type { Rule, Linter } from 'eslint'
 import { AccessRules } from '../rules/AccessRules.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
 import { FallbackRule } from '../rules/FallbackRule.js'
-import { FieldPresence, type OptionContract } from '../rules/FieldPresence.js'
+import { FieldPresence } from '../rules/FieldPresence.js'
 import { StaticOop, type RestrictedSelector } from './StaticOop.js'
 import { JsDocExempt } from '../analysis/JsDocExempt.js'
 import { StaticRules, StyleRule } from '../rules/StaticRules.js'
@@ -16,9 +16,7 @@ export interface PluginOptions {
   tests?: readonly string[]
   typed?: boolean
   parserOptions?: Linter.ParserOptions
-  exceptionRoot?: ExceptionRoot
   errorClassNames?: readonly { name: string; argumentPosition: number }[]
-  optionContract?: OptionContract
   baseline?: ReadonlyMap<string, string>
   strict?: boolean
   topLevelExceptions?: string
@@ -73,6 +71,16 @@ function typed(context: Rule.RuleContext): ts.Program {
 export function createPlugin(options: PluginOptions) {
   const syntax = StaticOop.syntax(options.topLevelExceptions, options.exportExceptions, options.allowDefaultFunction)
   const exceptions = new WeakMap<ts.Program, CheckedExceptionRules>()
+  const exceptionRule = (description: string, group: 'entries' | 'redundant') =>
+    sourceRule(description, (source, report, context) => {
+      const program = typed(context)
+      let checker = exceptions.get(program)
+      if (!checker) {
+        checker = new CheckedExceptionRules(program)
+        exceptions.set(program, checker)
+      }
+      for (const item of checker.check(source)[group]) report(item.position, item.message)
+    })
   const fields = new WeakMap<ts.Program, ReturnType<typeof FieldPresence.check>>()
   const paths = new Set(options.files)
   const patterns = (options.files ?? []).filter(path => /[*?{\[]/.test(path))
@@ -128,15 +136,8 @@ export function createPlugin(options: PluginOptions) {
       'list-subscript': sourceRule('Restrict numeric indexing to lists.', (source, report, context) => {
         AccessRules.listSubscripts(typed(context), source, report)
       }),
-      'checked-exceptions': sourceRule('Enforce throws contracts and catch coverage.', (source, report, context) => {
-        const program = typed(context)
-        let checker = exceptions.get(program)
-        if (!checker) {
-          checker = new CheckedExceptionRules(program, exceptionType(program, context.cwd, options.exceptionRoot))
-          exceptions.set(program, checker)
-        }
-        for (const item of checker.check(source)) report(item.position, item.message)
-      }),
+      'checked-exceptions': exceptionRule('Enforce @throws declarations and catch coverage.', 'entries'),
+      'no-redundant-throws': exceptionRule('Reject unnecessary @throws declarations.', 'redundant'),
       'no-redundant-option': sourceRule('Reject optional fields with only present writes.', (source, report, context) => {
         const program = typed(context)
         let byFile = fields.get(program)
@@ -147,7 +148,7 @@ export function createPlugin(options: PluginOptions) {
             const path = relative(context.cwd, file.fileName).replaceAll('\\', '/')
             return paths.has(path) || patterns.some(pattern => matchesGlob(path, pattern))
           })
-          byFile = FieldPresence.check(program, files, options.optionContract)
+          byFile = FieldPresence.check(program, files)
           fields.set(program, byFile)
         }
         for (const field of byFile.get(source) ?? [])

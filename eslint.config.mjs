@@ -6,7 +6,6 @@ export default [
     rules: {
       'static-oop/no-inline-object': false,
       'static-oop/require-fallback-reason': false,
-      'static-oop/checked-exceptions': false,
       'static-oop/no-reflection': false,
       'static-oop/declarations': false,
       'static-oop/no-union': false,

@@ -89,6 +89,7 @@ export function staticOop(options?: StaticOopOptions): Linter.Config[] {
     rules: {
       ...tseslint.configs.disableTypeChecked.rules,
       [rule('checked-exceptions')]: 'off',
+      [rule('no-redundant-throws')]: 'off',
       [rule('list-subscript')]: 'off',
       [rule('no-redundant-option')]: 'off',
     },

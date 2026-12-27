@@ -20,7 +20,6 @@ const file = program.getSourceFile(fileName)
 const linter = new Linter({cwd})
 const options = {
   parserOptions: { programs: [program] },
-  exceptionRoot: { file: 'test/sample.ts', name: 'DomainError' },
 }
 const messages = linter.verify(file.text, staticOop(options), fileName)
 const select = (rule, result = messages) => result.filter(item => item.ruleId === 'static-oop/' + rule)
@@ -32,22 +31,72 @@ test('one flat config reports type, catch, throws, index and Option violations',
   assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d => d.messageText), [])
   assert.deepEqual(messages.filter(d => d.fatal), [])
   assert.deepEqual(select('checked-exceptions').map(d => d.message), [
-    '缺少覆盖 DetailError 的 JSDoc @throws 契约。',
+    '缺少覆盖 DetailError 的 @throws 装饰器声明。',
     '异常分支必须按具体派生类型到父类型排列。',
-    '@throws 类型必须继承 DomainError。',
+  ])
+  assert.deepEqual(select('no-reflection'), [])
+  assert.deepEqual(select('no-redundant-throws').map(d => d.message), [
+    '多余的 @throws 声明 ReadError。',
+    '多余的 @throws 声明 DetailError。',
+    '多余的 @throws 声明 DetailError。',
   ])
   const first = select('checked-exceptions')[0]
   assert.equal(first.severity, 2)
-  assert.ok(file.text.startsWith('function missing', file.getPositionOfLineAndCharacter(first.line-1, first.column-1)))
+  assert.ok(file.text.startsWith('missing()', file.getPositionOfLineAndCharacter(first.line-1, first.column-1)))
   assert.deepEqual(select('no-redundant-option').map(d => d.message),
     ['fixed','constant','name'].map(name => '字段 ' + name + ' 的所有写入均有值，移除 Option 包装。'))
-  assert.deepEqual(select('list-subscript').map(d => d.line), [72])
+  assert.deepEqual(select('list-subscript').map(d => file.text.split('\n')[d.line-1].trim()), ['export const byId = lookup[0]'])
   assert.ok(select('nominal-class').length > 0)
   assert.ok(select('catch-dispatch', lint('try { load() } catch (e) { throw e }')).length === 1)
 })
 
-test('invalid exception configuration fails instead of skipping analysis', () => {
-  assert.throws(() => linter.verify(file.text, staticOop({...options,exceptionRoot: {file:'test/sample.ts',name:'Missing'}}), fileName), /Missing exception class/)
+test('missing and redundant throws can be switched independently', () => {
+  for (const [off, on] of [['checked-exceptions', 'no-redundant-throws'], ['no-redundant-throws', 'checked-exceptions']]) {
+    const result = linter.verify(file.text, staticOop({...options, rules: {['static-oop/' + off]: false}}), fileName)
+    assert.deepEqual(select(off, result), [])
+    assert.deepEqual(select(on, result), select(on))
+  }
+})
+
+test('only the package method decorator is exempt, including renamed imports', () => {
+  const source = [
+    "import { throws as raises } from '@lilysandros/checked-exceptions'",
+    "import * as checked from '@lilysandros/checked-exceptions'",
+    "import { throws } from 'unrelated'",
+    'class Service {',
+    '  @raises(Failure) first() {}',
+    '  @checked.throws(Failure) second() {}',
+    '  @throws(Failure) third() {}',
+    '  @other() fourth() {}',
+    '}',
+    '@raises(Failure) class Invalid {}',
+  ].join('\n')
+  assert.deepEqual(select('no-reflection', lint(source)).map(d => d.line), [7, 8, 10])
+})
+
+test('invalid decorator arguments are diagnosed by TypeScript and the checked rule', () => {
+  const source = [
+    "import { CheckedException, throws as raises } from '@lilysandros/checked-exceptions'",
+    'class Failure extends CheckedException {}',
+    'class Other extends Error {}',
+    'class Service {',
+    '  @raises(Error) first() {}',
+    '  @raises(Other) second() {}',
+    '  @raises() third() {}',
+    '  @raises(Failure) fourth() { throw new Failure() }',
+    '  fifth() { this.fourth() }',
+    '}',
+  ].join('\n')
+  const host = ts.createCompilerHost(program.getCompilerOptions())
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => resolve(path) === fileName
+    ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
+  const typed = ts.createProgram([fileName], program.getCompilerOptions(), host)
+  assert.deepEqual(typed.getSemanticDiagnostics(typed.getSourceFile(fileName)).map(d => d.code), [2345, 2345, 2555])
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [typed]}}), fileName)
+  assert.deepEqual(select('checked-exceptions', result).map(d => d.line), [5, 6, 7, 9])
+  assert.deepEqual(select('no-redundant-throws', result), [])
+  assert.deepEqual(select('no-reflection', result), [])
 })
 
 test('ESLint controls the namespace, severity and suppression', () => {
@@ -174,11 +223,16 @@ test('optional properties, causes and shared plugin rules apply in the same conf
   assert.ok(lint('/* eslint-disable */').some(d=>d.ruleId==='eslint-comments/no-use'))
 })
 
-test('a clearing write in a second file prevents a redundant Option report', () => {
+test('cross-file analysis resolves clearing writes and overloaded method decorators', () => {
   const writer = fileURLToPath(new URL('./writer.ts', import.meta.url))
   const shared = ts.createProgram([writer, fileName],program.getCompilerOptions())
   assert.deepEqual(ts.getPreEmitDiagnostics(shared).map(d=>d.messageText),[])
-  const result = linter.verify(file.text,staticOop({...options,parserOptions:{programs:[shared]}}),fileName)
+  const config = staticOop({parserOptions: {programs: [shared]}})
+  const caller = linter.verify(shared.getSourceFile(writer).text, config, writer)
+  assert.deepEqual(select('checked-exceptions', caller).map(d => d.message), [
+    '缺少覆盖 DetailError 的 @throws 装饰器声明。',
+  ])
+  const result = linter.verify(file.text, config, fileName)
   assert.deepEqual(select('no-redundant-option',result).map(d=>d.message),
     ['constant','name'].map(name=>'字段 '+name+' 的所有写入均有值，移除 Option 包装。'))
 })

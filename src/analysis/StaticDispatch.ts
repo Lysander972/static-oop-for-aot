@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { isThrows } from './TypeInformation.js'
 import { Expression } from './Expression.js'
 import { MethodWrites } from './MethodWrites.js'
 
@@ -10,7 +11,7 @@ export class StaticDispatch {
 
   public static readonly rule = pluginNamespace + '/no-reflection'
   public static readonly message =
-    '禁止动态基类、装饰器、原型反射、自定义 instanceof 和运行时替换方法；使用具名类、静态继承和声明式重写。'
+    '禁止动态基类、除 @throws 外的装饰器、原型反射、自定义 instanceof 和运行时替换方法；使用具名类、静态继承和声明式重写。'
 
   private static readonly prototypeOperations = new Set([
     'create',
@@ -21,7 +22,8 @@ export class StaticDispatch {
   ])
 
   public static violates(node: ts.Node, checker: () => ts.TypeChecker): boolean {
-    if (ts.isDecorator(node) || ts.isClassExpression(node)) return true
+    if (ts.isDecorator(node)) return !isThrows(node, checker())
+    if (ts.isClassExpression(node)) return true
     if (MethodWrites.violates(node, checker)) return true
     if (ts.isIdentifier(node) && (node.text === 'Reflect' || node.text === 'Proxy')) {
       if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)

@@ -3,7 +3,7 @@
 An ESLint flat config for static OOP TypeScript aimed at AOT compilation. Install it alongside ESLint, TypeScript and typescript-eslint.
 
 ```sh
-npm install -D static-oop-for-aot eslint typescript typescript-eslint
+npm install -D https://github.com/Lysander972/static-oop-for-aot/releases/download/checked-exceptions-0.4.0/static-oop-for-aot-0.4.0.tgz eslint typescript typescript-eslint
 ```
 
 In a project with a tsconfig.json, use one entry in eslint.config.mjs.
@@ -14,24 +14,52 @@ import plugin from 'static-oop-for-aot'
 export default [ ...plugin.configs.recommended ]
 ```
 
-To check a specific exception hierarchy, use the configurable preset.
+Run ESLint normally. The preset uses the TypeScript project service by default.
+Supply `parserOptions` to share an existing project.
 
-```js
-import { staticOop } from 'static-oop-for-aot'
+## Checked exceptions
 
-export default [
-  ...staticOop({
-    files: ['src/**/*.ts'],
-    exceptionRoot: { file: 'src/errors.ts', name: 'AppError' },
-  }),
-]
+Install the same `@lilysandros/checked-exceptions` release as an application dependency.
+
+```sh
+npm install https://github.com/Lysander972/checked-exceptions/releases/download/v0.1.0/lilysandros-checked-exceptions-0.1.0.tgz
 ```
 
-Run ESLint normally. The preset uses the TypeScript project service by default. You can supply parserOptions to share an existing project. The default exception root is Error. A configured root must resolve to a class in that project.
+Declare escaping checked exceptions on methods with the standard TypeScript decorator.
 
-The rules keep class identity, member access and exception flow static so an AOT compiler can see every dispatch. They check explicit types, named class layouts, immutable inputs, dictionary contracts, union types, static access and list indexing. Checked exceptions flow through calls, JSDoc @throws contracts and typed catch branches. The catch chain must end by rethrowing the original binding. Optional fields use @bloodyowl/boxed by default. The optional optionContract describes the declaration suffix and constructors of another Option implementation. Each nullish default requires a reason on its owning declaration via @fallback.
+```ts
+import { CheckedException, throws } from '@lilysandros/checked-exceptions'
 
-`static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Class expressions, decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
+class ReadFailure extends CheckedException {
+  public constructor(private readonly path: string) {
+    super(path)
+  }
+}
+
+class Reader {
+  @throws(ReadFailure)
+  public static read(path: string): void {
+    if (path.length === 0) throw new ReadFailure(path)
+  }
+}
+```
+
+- `static-oop/checked-exceptions` checks direct throws, calls, typed catches and rethrows.
+  Use `@throws(A, B)` for multiple classes. A superclass covers its subclasses.
+  Each exception class must extend `CheckedException`. JSDoc tags have no effect.
+  Handle exceptions locally in functions that cannot take method decorators.
+- `static-oop/no-redundant-throws` reports repeated types, subclasses already covered
+  by a declared parent, and types that cannot escape the method.
+- Both rules are enabled by default and disabled in syntax-only mode.
+  A typed catch dispatches from specific to general and rethrows the original binding
+  in its final `else`.
+
+The exception hierarchy and Option implementation are fixed. Remove `exceptionRoot`
+and `optionContract` from previous configurations. `static-oop/no-redundant-option`
+checks `Option` fields from `@bloodyowl/boxed`. Each nullish default requires a reason
+on its owning declaration via `@fallback`.
+
+`static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Only the method decorator imported as a named or namespace member from `@lilysandros/checked-exceptions` is exempt. Class expressions, other decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
 
 Use `staticOop({ rules: 'all' })` to enable every check or `staticOop({ rules: { 'static-oop/no-union': false, 'no-eval': true } })` to switch individual checks. Keys use the complete ESLint rule ID. Switches apply to every scope where the preset registers the rule and preserve its options. Syntax-only mode always excludes checks requiring a TypeScript program.
 

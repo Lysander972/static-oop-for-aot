@@ -28,6 +28,7 @@
   "dependencies": {
     "@bloodyowl/boxed": "3.5.0",
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "@lilysandros/checked-exceptions": "https://github.com/Lysander972/checked-exceptions/releases/download/v0.1.0/lilysandros-checked-exceptions-0.1.0.tgz",
     "eslint-plugin-unicorn": "74.0.0"
   },
   "peerDependencies": {

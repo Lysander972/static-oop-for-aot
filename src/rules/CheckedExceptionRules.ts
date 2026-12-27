@@ -1,7 +1,7 @@
 import ts from 'typescript'
 import assert from 'node:assert/strict'
 import { Option } from '@bloodyowl/boxed'
-import path from 'node:path'
+import { exceptionType, isThrows } from '../analysis/TypeInformation.js'
 
 interface ExceptionType {
   readonly type: ts.Type
@@ -26,22 +26,29 @@ interface Finding {
 
 interface Findings {
   readonly entries: Finding[]
+  readonly redundant: Finding[]
   readonly caught: Map<ts.Symbol, readonly ExceptionType[]>
 }
 
 export class CheckedExceptionRules {
-  public constructor(
-    private readonly program: ts.Program,
-    private readonly root: ts.Type,
-  ) {}
+  private readonly root: ts.Type | undefined
+  private readonly checker: ts.TypeChecker
+  private readonly results = new WeakMap<ts.SourceFile, Findings>()
 
-  public check(source: ts.SourceFile): readonly Finding[] {
-    const { program, root } = this
-    const checker: ts.TypeChecker = program.getTypeChecker()
-    const findings: Findings = { entries: [], caught: new Map() }
+  public constructor(program: ts.Program) {
+    this.root = exceptionType(program)
+    this.checker = program.getTypeChecker()
+  }
+
+  public check(source: ts.SourceFile): Findings {
+    const previous = this.results.get(source)
+    if (previous) return previous
+    const { checker, root } = this
+    const findings: Findings = { entries: [], redundant: [], caught: new Map() }
+    this.results.set(source, findings)
+    if (!root) return findings
     const visit: (node: ts.Node) => void = (node: ts.Node): void => {
       if (ts.isFunctionLike(node)) {
-        CheckedExceptionRules.validateThrowsTags(node, program, checker, root, findings)
         switch (node.kind) {
           case ts.SyntaxKind.FunctionDeclaration:
           case ts.SyntaxKind.MethodDeclaration:
@@ -51,7 +58,7 @@ export class CheckedExceptionRules {
           case ts.SyntaxKind.FunctionExpression:
           case ts.SyntaxKind.ArrowFunction:
             if (node.body)
-              CheckedExceptionRules.checkFunction(node, program, checker, root, findings)
+              CheckedExceptionRules.checkFunction(node, checker, root, findings)
             break
           case ts.SyntaxKind.MethodSignature:
           case ts.SyntaxKind.CallSignature:
@@ -66,35 +73,34 @@ export class CheckedExceptionRules {
       ts.forEachChild(node, visit)
     }
     visit(source)
-    return findings.entries
+    return findings
   }
 
   private static checkFunction(
     declaration: ts.FunctionLikeDeclaration,
-    program: ts.Program,
     checker: ts.TypeChecker,
     root: ts.Type,
     findings: Findings,
   ): void {
     const body = declaration.body
     assert(body)
-    const declared: readonly ExceptionType[] = CheckedExceptionRules.throwsTypes(
-      declaration,
-      program,
-      checker,
-      root,
-    )
-    const actual: readonly ExceptionType[] = CheckedExceptionRules.effects(
-      body,
-      declaration,
-      program,
-      checker,
-      root,
-      findings,
-    )
+    const declared = CheckedExceptionRules.throwsTypes(declaration, checker, root, findings.entries)
+    const actual = CheckedExceptionRules.effects(body, checker, root, findings)
     const escaping: readonly ExceptionType[] = actual.filter(
       (exception: ExceptionType): boolean => !exception.rethrowBinding,
     )
+    for (const [index, candidate] of declared.entries()) {
+      const covered = declared.some((other, otherIndex) =>
+        index !== otherIndex &&
+        CheckedExceptionRules.inherits(candidate.type, other.type, checker) &&
+        (otherIndex < index || !CheckedExceptionRules.inherits(other.type, candidate.type, checker)),
+      )
+      if (covered || !escaping.some(item => CheckedExceptionRules.inherits(item.type, candidate.type, checker)))
+        findings.redundant.push({
+          position: candidate.node.getStart(),
+          message: '多余的 @throws 声明 ' + checker.typeToString(candidate.type) + '。',
+        })
+    }
     const reported: Set<ts.Symbol> = new Set()
     for (const exception of escaping) {
       const symbol = exception.type.getSymbol()
@@ -117,198 +123,53 @@ export class CheckedExceptionRules {
         findings.entries.push({
           position: declaration.getStart(),
           message:
-            '缺少覆盖 ' + checker.typeToString(exception.type) + ' 的 JSDoc @throws 契约。',
+            '缺少覆盖 ' + checker.typeToString(exception.type) + ' 的 @throws 装饰器声明。',
         })
-      }
-    }
-  }
-
-  private static validateThrowsTags(
-    declaration: ts.Node,
-    program: ts.Program,
-    checker: ts.TypeChecker,
-    root: ts.Type,
-    findings: Findings,
-  ): void {
-    const tags: readonly ts.JSDocTag[] = CheckedExceptionRules.jsDocTags(declaration)
-    for (const tag of tags) {
-      if (tag.tagName.text !== 'throws') continue
-      if (!ts.isJSDocThrowsTag(tag) || !tag.typeExpression) {
-        findings.entries.push({
-          position: tag.getStart(),
-          message: '@throws 必须声明异常类型。',
-        })
-        continue
-      }
-      for (const member of CheckedExceptionRules.contractMembers(
-        tag.typeExpression.type,
-        program,
-        checker,
-      )) {
-        if (CheckedExceptionRules.checkedType(member, root, checker).isNone()) {
-          findings.entries.push({
-            position: tag.getStart(),
-            message: '@throws 类型必须继承 ' + checker.typeToString(root) + '。',
-          })
-        }
       }
     }
   }
 
   private static throwsTypes(
     declaration: ts.Node,
-    program: ts.Program,
     checker: ts.TypeChecker,
     root: ts.Type,
+    errors?: Finding[],
   ): readonly ExceptionType[] {
-    return CheckedExceptionRules.jsDocTags(declaration).flatMap(
-      (tag: ts.JSDocTag): ExceptionType[] => {
-        if (!ts.isJSDocThrowsTag(tag) || !tag.typeExpression) return []
-        const members: readonly ts.Type[] = CheckedExceptionRules.contractMembers(
-          tag.typeExpression.type,
-          program,
-          checker,
-        )
-        return members.flatMap((member: ts.Type): ExceptionType[] => {
-          const checked: Option<ts.Type> = CheckedExceptionRules.checkedType(
-            member,
-            root,
-            checker,
-          )
-          return checked.isSome()
-            ? [{ type: checked.value, node: tag, rethrowBinding: false }]
-            : []
-        })
-      },
-    )
-  }
-
-  private static checkedType(
-    type: ts.Type,
-    root: ts.Type,
-    checker: ts.TypeChecker,
-  ): Option<ts.Type> {
-    const alias: Option<ts.Symbol> = Option.fromUndefined(type.aliasSymbol)
-    const constraint: Option<ts.Type> =
-      (type.flags & ts.TypeFlags.TypeParameter) !== 0
-        ? Option.fromUndefined(checker.getBaseConstraintOfType(type))
-        : Option.Some(alias.isSome() ? checker.getApparentType(type) : type)
-    if (
-      constraint.isSome() &&
-      (constraint.value.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) === 0 &&
-      (CheckedExceptionRules.inherits(constraint.value, root, checker) ||
-        checker.isTypeAssignableTo(constraint.value, root))
-    )
-      return constraint
-    return Option.None()
-  }
-
-  private static contractMembers(
-    node: ts.TypeNode,
-    program: ts.Program,
-    checker: ts.TypeChecker,
-  ): readonly ts.Type[] {
-    const type: ts.Type = CheckedExceptionRules.contractType(node, program, checker)
-    return type.isUnion() ? type.types : [type]
-  }
-
-  private static contractType(
-    node: ts.TypeNode,
-    program: ts.Program,
-    checker: ts.TypeChecker,
-  ): ts.Type {
-    const type: ts.Type = checker.getTypeFromTypeNode(node)
-    if (
-      (type.flags & ts.TypeFlags.Any) === 0 ||
-      !ts.isImportTypeNode(node) ||
-      !ts.isLiteralTypeNode(node.argument) ||
-      !ts.isStringLiteral(node.argument.literal)
-    )
-      return type
-    const importedName: Option<ts.EntityName> = Option.fromUndefined(node.qualifier)
-    if (importedName.isNone()) return type
-    const host: ts.ModuleResolutionHost = {
-      ...ts.sys,
-      directoryExists: (directoryName: string): boolean =>
-        ts.sys.directoryExists(directoryName) ||
-        program.getSourceFiles().some((source: ts.SourceFile): boolean => {
-          const relative: string = path.relative(directoryName, source.fileName)
-          return (
-            !path.isAbsolute(relative) &&
-            relative !== '..' &&
-            !relative.split(path.sep).includes('..')
-          )
-        }),
-      fileExists: (fileName: string): boolean =>
-        program.getSourceFile(fileName) !== undefined || ts.sys.fileExists(fileName),
-      readFile: (fileName: string): ReturnType<ts.ModuleResolutionHost['readFile']> =>
-        Option.fromUndefined(program.getSourceFile(fileName)).match({
-          Some: (source: ts.SourceFile): string => source.text,
-          None: () => ts.sys.readFile(fileName),
-        }),
+    if (!ts.isMethodDeclaration(declaration)) return []
+    const declared: ExceptionType[] = []
+    for (const decorator of ts.getDecorators(declaration) ?? []) {
+      if (!isThrows(decorator, checker)) continue
+      const args = decorator.expression.arguments
+      if (args.length === 0)
+        errors?.push({ position: decorator.getStart(), message: '@throws 必须声明异常类。' })
+      for (const argument of args) {
+        const signature = checker.getTypeAtLocation(argument).getConstructSignatures()[0]
+        const type = signature?.getReturnType()
+        if (!type?.isClass() || !CheckedExceptionRules.inherits(type, root, checker)) {
+          errors?.push({
+            position: argument.getStart(),
+            message: '@throws 的异常类必须继承 CheckedException。',
+          })
+          continue
+        }
+        declared.push({ type, node: argument, rethrowBinding: false })
+      }
     }
-    const resolved: Option<ts.ResolvedModuleFull> = Option.fromUndefined(
-      ts.resolveModuleName(
-        node.argument.literal.text,
-        node.getSourceFile().fileName,
-        program.getCompilerOptions(),
-        host,
-      ).resolvedModule,
-    )
-    if (resolved.isNone()) return type
-    const source: Option<ts.SourceFile> = Option.fromUndefined(
-      program.getSourceFile(resolved.value.resolvedFileName),
-    )
-    if (source.isNone()) return type
-    let symbol: Option<ts.Symbol> = Option.fromUndefined(
-      checker.getSymbolAtLocation(source.value),
-    )
-    const names: string[] = []
-    let qualifier: ts.EntityName = importedName.value
-    while (ts.isQualifiedName(qualifier)) {
-      names.unshift(qualifier.right.text)
-      qualifier = qualifier.left
-    }
-    names.unshift(qualifier.text)
-    for (const name of names) {
-      if (symbol.isNone()) return type
-      symbol = Option.fromUndefined(
-        checker
-          .getExportsOfModule(symbol.value)
-          .find((item: ts.Symbol): boolean => item.name === name),
-      )
-      if (symbol.isSome() && (symbol.value.flags & ts.SymbolFlags.Alias) !== 0)
-        symbol = Option.Some(checker.getAliasedSymbol(symbol.value))
-    }
-    return symbol.isNone() ? type : checker.getDeclaredTypeOfSymbol(symbol.value)
-  }
-
-  private static jsDocTags(declaration: ts.Node): readonly ts.JSDocTag[] {
-    const direct: readonly ts.JSDocTag[] = ts.getJSDocTags(declaration)
-    const parent: Option<ts.Node> =
-      (ts.isArrowFunction(declaration) || ts.isFunctionExpression(declaration)) &&
-      ts.isVariableDeclaration(declaration.parent)
-        ? Option.Some(declaration.parent)
-        : Option.None()
-    return parent.isSome() ? [...direct, ...ts.getJSDocTags(parent.value)] : direct
+    return declared
   }
 
   private static effects(
     body: ts.Node,
-    owner: ts.FunctionLikeDeclaration,
-    program: ts.Program,
     checker: ts.TypeChecker,
     root: ts.Type,
     findings: Findings,
   ): readonly ExceptionType[] {
     const effects: ExceptionType[] = []
     const collect: (node: ts.Node) => void = (node: ts.Node): void => {
-      if (node !== body && ts.isFunctionLike(node)) return
+      if (ts.isFunctionLike(node)) return
       if (ts.isTryStatement(node)) {
         const attempted: readonly ExceptionType[] = CheckedExceptionRules.effects(
           node.tryBlock,
-          owner,
-          program,
           checker,
           root,
           findings,
@@ -319,8 +180,6 @@ export class CheckedExceptionRules {
             ? CheckedExceptionRules.catchEffects(
                 caught.value,
                 attempted,
-                owner,
-                program,
                 checker,
                 root,
                 findings,
@@ -332,8 +191,6 @@ export class CheckedExceptionRules {
           effects.push(
             ...CheckedExceptionRules.effects(
               finalizer.value,
-              owner,
-              program,
               checker,
               root,
               findings,
@@ -346,7 +203,7 @@ export class CheckedExceptionRules {
           ...CheckedExceptionRules.throwEffects(node.expression, checker, root, findings),
         )
       if (ts.isCallExpression(node) || ts.isNewExpression(node))
-        effects.push(...CheckedExceptionRules.callEffects(node, program, checker, root))
+        effects.push(...CheckedExceptionRules.callEffects(node, checker, root))
       ts.forEachChild(node, collect)
     }
     collect(body)
@@ -412,21 +269,22 @@ export class CheckedExceptionRules {
 
   private static callEffects(
     node: ts.CallLikeExpression,
-    program: ts.Program,
     checker: ts.TypeChecker,
     root: ts.Type,
   ): readonly ExceptionType[] {
-    const declaration = Option.fromUndefined(checker.getResolvedSignature(node)?.declaration)
-    return declaration.isSome()
-      ? CheckedExceptionRules.throwsTypes(declaration.value, program, checker, root)
-      : []
+    const declaration = checker.getResolvedSignature(node)?.declaration
+    if (!declaration || !ts.isMethodDeclaration(declaration)) return []
+    // Overload signatures share the implementation's decorators.
+    const implementation = declaration.body
+      ? declaration
+      : checker.getSymbolAtLocation(declaration.name)?.declarations
+          ?.find(item => ts.isMethodDeclaration(item) && item.body)
+    return implementation ? CheckedExceptionRules.throwsTypes(implementation, checker, root) : []
   }
 
   private static catchEffects(
     clause: ts.CatchClause,
     attempted: readonly ExceptionType[],
-    owner: ts.FunctionLikeDeclaration,
-    program: ts.Program,
     checker: ts.TypeChecker,
     root: ts.Type,
     findings: Findings,
@@ -440,7 +298,7 @@ export class CheckedExceptionRules {
         CheckedExceptionRules.branchType(branch.expression, binding, checker, root).isSome(),
       )
     if (attempted.length === 0 && rootBranches.length === 0)
-      return CheckedExceptionRules.effects(clause.block, owner, program, checker, root, findings)
+      return CheckedExceptionRules.effects(clause.block, checker, root, findings)
     const parsed: Option<CatchDispatch> = CheckedExceptionRules.dispatch(
       clause,
       binding,
@@ -456,8 +314,6 @@ export class CheckedExceptionRules {
         ...attempted,
         ...CheckedExceptionRules.effects(
           clause.block,
-          owner,
-          program,
           checker,
           root,
           findings,
@@ -496,7 +352,7 @@ export class CheckedExceptionRules {
       }
       findings.caught.set(symbol, matching)
       uncovered.push(
-        ...CheckedExceptionRules.effects(branch.body, owner, program, checker, root, findings),
+        ...CheckedExceptionRules.effects(branch.body, checker, root, findings),
       )
       findings.caught.delete(symbol)
       earlier.push(branch.type)
@@ -619,8 +475,7 @@ export class CheckedExceptionRules {
     const signature: Option<ts.Signature> = Option.fromUndefined(signatures[0])
     if (signature.isNone()) return Option.None()
     const type: ts.Type = checker.getReturnTypeOfSignature(signature.value)
-    return CheckedExceptionRules.inherits(type, root, checker) ||
-      CheckedExceptionRules.inherits(root, type, checker)
+    return CheckedExceptionRules.inherits(type, root, checker)
       ? Option.Some(type)
       : Option.None()
   }

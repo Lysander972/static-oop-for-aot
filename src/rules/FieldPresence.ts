@@ -1,36 +1,16 @@
 import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
 
-export interface OptionContract {
-  readonly declarationSuffix: string
-  readonly some: string
-  readonly fromNullable: string
-  readonly fromUndefined: string
-  readonly fromNull: string
-}
-
-const boxed: OptionContract = {
-  declarationSuffix: '/@bloodyowl/boxed/dist/src/OptionResult.d.ts',
-  some: 'Some',
-  fromNullable: 'fromNullable',
-  fromUndefined: 'fromUndefined',
-  fromNull: 'fromNull',
-}
-
 export class FieldPresence {
   private readonly writes: Map<ts.PropertySignature | ts.PropertyDeclaration, boolean> = new Map()
 
-  private constructor(
-    private readonly checker: ts.TypeChecker,
-    private readonly contract: OptionContract,
-  ) {}
+  private constructor(private readonly checker: ts.TypeChecker) {}
 
   public static check(
     program: ts.Program,
     sources: readonly ts.SourceFile[],
-    contract: OptionContract = boxed,
   ): ReadonlyMap<ts.SourceFile, readonly (ts.PropertySignature | ts.PropertyDeclaration)[]> {
-    const analysis = new FieldPresence(program.getTypeChecker(), contract)
+    const analysis = new FieldPresence(program.getTypeChecker())
     for (const source of sources) analysis.visit(source)
     const fields = new Map<ts.SourceFile, (ts.PropertySignature | ts.PropertyDeclaration)[]>()
     for (const [field, present] of analysis.writes) {
@@ -145,7 +125,7 @@ export class FieldPresence {
     return node
       .getSourceFile()
       .fileName.replaceAll('\\', '/')
-      .endsWith(this.contract.declarationSuffix)
+      .endsWith('/@bloodyowl/boxed/dist/src/OptionResult.d.ts')
   }
 
   private present(expression: ts.Expression): boolean {
@@ -183,7 +163,7 @@ export class FieldPresence {
       !ts.isIdentifier(owner.name)
     )
       return false
-    if (owner.name.text === this.contract.some) return true
+    if (owner.name.text === 'Some') return true
     const argument: Option<ts.Expression> = Option.fromUndefined(value.arguments[0])
     if (argument.isNone()) return false
     const input: ts.Type = this.checker.getTypeAtLocation(argument.value)
@@ -201,11 +181,11 @@ export class FieldPresence {
       input,
     )
     switch (owner.name.text) {
-      case this.contract.fromNullable:
+      case 'fromNullable':
         return !nullPossible && !undefinedPossible
-      case this.contract.fromUndefined:
+      case 'fromUndefined':
         return !undefinedPossible
-      case this.contract.fromNull:
+      case 'fromNull':
         return !nullPossible
       default:
         return false

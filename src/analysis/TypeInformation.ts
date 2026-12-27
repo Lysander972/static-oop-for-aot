@@ -1,22 +1,37 @@
 import ts from 'typescript'
-import { resolve } from 'node:path'
 
-export interface ExceptionRoot {
-  readonly file: string
-  readonly name: string
+const definitions = '@lilysandros/checked-exceptions'
+
+export function exceptionType(program: ts.Program): ts.Type | undefined {
+  const checker = program.getTypeChecker()
+  for (const file of program.getSourceFiles()) {
+    if (!file.text.includes(definitions)) continue
+    for (const statement of file.statements) {
+      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+      const source = statement.moduleSpecifier
+      if (!source || !ts.isStringLiteral(source) || source.text !== definitions) continue
+      const module = checker.getSymbolAtLocation(source)
+      if (!module) continue
+      const root = checker.getExportsOfModule(module).find(item => item.name === 'CheckedException')
+      if (root) return checker.getDeclaredTypeOfSymbol(root)
+    }
+  }
 }
 
-export function exceptionType(program: ts.Program, cwd: string, root: ExceptionRoot | undefined): ts.Type {
-  const checker = program.getTypeChecker()
-  if (!root) {
-    const error = checker.resolveName('Error', undefined, ts.SymbolFlags.Type, false)
-    if (!error) throw new TypeError('The TypeScript project must include the Error declaration.')
-    return checker.getDeclaredTypeOfSymbol(error)
-  }
-  const file = program.getSourceFile(resolve(cwd, root.file))
-  const declaration = file?.statements.filter(ts.isClassDeclaration).find(cls => cls.name?.text === root.name)
-  if (!declaration?.name) throw new TypeError('Missing exception class ' + root.name + ' in ' + root.file)
-  return checker.getTypeAtLocation(declaration.name)
+export function isThrows(node: ts.Decorator, checker: ts.TypeChecker): node is ts.Decorator & { expression: ts.CallExpression } {
+  if (!ts.isMethodDeclaration(node.parent) || !ts.isCallExpression(node.expression)) return false
+  const callee = node.expression.expression
+  const named = ts.isIdentifier(callee)
+  if (!named && (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'throws')) return false
+  const binding = checker.getSymbolAtLocation(named ? callee : callee.expression)?.declarations?.[0]
+  if (!binding) return false
+  let clause: ts.ImportClause
+  if (named && ts.isImportSpecifier(binding) && (binding.propertyName ?? binding.name).text === 'throws' && !binding.isTypeOnly)
+    clause = binding.parent.parent
+  else if (!named && ts.isNamespaceImport(binding)) clause = binding.parent
+  else return false
+  const source = clause.parent.moduleSpecifier
+  return !clause.isTypeOnly && ts.isStringLiteral(source) && source.text === definitions
 }
 
 export function isolatedChecker(file: ts.SourceFile): ts.TypeChecker {

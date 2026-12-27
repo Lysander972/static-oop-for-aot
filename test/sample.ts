@@ -1,6 +1,7 @@
 import { Option as O } from '@bloodyowl/boxed'
 
-export class DomainError extends Error {
+import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+export class DomainError extends CheckedException {
   private readonly domain = true
 }
 class ReadError extends DomainError {
@@ -10,48 +11,67 @@ class DetailError extends ReadError {
   private readonly detail = true
 }
 
-/** @throws {DetailError} */
-function load(): void {
-  throw new DetailError()
-}
+export class Reader {
+  load(): void
+  load(key: string): void
+  @throws(DetailError)
+  load(key = ''): void {
+    throw new DetailError()
+  }
 
-/** @throws {ReadError} */
-function forward(): void {
-  load()
-}
+  @throws(ReadError)
+  forward(): void {
+    this.load()
+  }
 
-function handled(): void {
-  try {
-    forward()
-  } catch (e: unknown) {
-    if (e instanceof DetailError) {
-      return
-    } else if (e instanceof ReadError) {
-      return
-    } else {
-      throw e
+  @throws(ReadError)
+  handled(): void {
+    try {
+      this.forward()
+    } catch (e: unknown) {
+      if (e instanceof DetailError) {
+        return
+      } else if (e instanceof ReadError) {
+        return
+      } else {
+        throw e
+      }
     }
   }
-}
 
-function missing(): void {
-  load()
-}
-function wrongOrder(): void {
-  try {
-    load()
-  } catch (e: unknown) {
-    if (e instanceof ReadError) {
-      return
-    } else if (e instanceof DetailError) {
-      return
-    } else {
-      throw e
+  /** @throws {DetailError} */
+  missing(): void {
+    this.load()
+  }
+
+  wrongOrder(): void {
+    try {
+      this.load()
+    } catch (e: unknown) {
+      if (e instanceof ReadError) {
+        return
+      } else if (e instanceof DetailError) {
+        return
+      } else {
+        throw e
+      }
     }
   }
+
+  @throws(DetailError, DetailError)
+  duplicate(): void {
+    this.load()
+  }
+
+  @throws(DetailError, ReadError)
+  covered(): void {
+    this.load('input')
+  }
+
+  unchecked(): void {
+    throw new TypeError()
+  }
 }
-/** @throws {Error} */
-function wrongRoot(): void {}
 
 export class Fields {
   fixed: O<number> = O.Some(1)
