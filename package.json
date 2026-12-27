@@ -1,6 +1,6 @@
 {
   "name": "static-oop-for-aot",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Static OOP TypeScript lint rules for AOT-friendly class layouts, explicit types and checked exceptions",
   "license": "MIT",
   "repository": {
@@ -18,6 +18,7 @@
     }
   },
   "scripts": {
+    "prepare": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.mjs"
   },
