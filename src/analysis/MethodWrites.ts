@@ -24,7 +24,7 @@ export class MethodWrites {
         node.operator === ts.SyntaxKind.MinusMinusToken)
     )
       return MethodWrites.target(node.operand, checker)
-    if (ts.isCallExpression(node) && node.arguments.length > 1)
+    if (ts.isCallExpression(node) && node.arguments.length > 1 && !ts.isDecorator(node.parent))
       return MethodWrites.assign(node, checker())
     return false
   }

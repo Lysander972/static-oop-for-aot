@@ -138,7 +138,7 @@ export class CheckedExceptionRules {
     if (!ts.isMethodDeclaration(declaration)) return []
     const declared: ExceptionType[] = []
     for (const decorator of ts.getDecorators(declaration) ?? []) {
-      if (!isThrows(decorator, checker)) continue
+      if (!isThrows(decorator, local => checker.getSymbolAtLocation(local)?.declarations?.[0])) continue
       const args = decorator.expression.arguments
       if (args.length === 0)
         errors?.push({ position: decorator.getStart(), message: '@throws 必须声明异常类。' })

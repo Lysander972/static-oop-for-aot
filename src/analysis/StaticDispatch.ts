@@ -22,7 +22,8 @@ export class StaticDispatch {
   ])
 
   public static violates(node: ts.Node, checker: () => ts.TypeChecker): boolean {
-    if (ts.isDecorator(node)) return !isThrows(node, checker())
+    if (ts.isDecorator(node))
+      return !isThrows(node, local => checker().getSymbolAtLocation(local)?.declarations?.[0])
     if (ts.isClassExpression(node)) return true
     if (MethodWrites.violates(node, checker)) return true
     if (ts.isIdentifier(node) && (node.text === 'Reflect' || node.text === 'Proxy')) {

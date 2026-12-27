@@ -1,7 +1,7 @@
-import { isolatedChecker } from '../analysis/TypeInformation.js'
+import { isolatedChecker, isThrows } from '../analysis/TypeInformation.js'
 import ts from 'typescript'
 import { relative, resolve, matchesGlob } from 'node:path'
-import type { Rule, Linter } from 'eslint'
+import type { Rule, Linter, Scope } from 'eslint'
 import { AccessRules } from '../rules/AccessRules.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
 import { FallbackRule } from '../rules/FallbackRule.js'
@@ -109,9 +109,26 @@ export function createPlugin(options: PluginOptions) {
       let checker: ts.TypeChecker | undefined
       return {
         externalInputs: rule === StyleRule.Unknown ? ranges(file, options.externalInputTag) : [],
-        isRuntimeReflection: node => AccessRules.isRuntimeReflection(node, file,
-          () => checker ??= file === source && context.sourceCode.parserServices.program
-            ? typed(context).getTypeChecker() : isolatedChecker(file), imports),
+        isRuntimeReflection: node => {
+          const services = context.sourceCode.parserServices
+          if (file === source && !services.program && ts.isDecorator(node)) {
+            return !isThrows(node, local => {
+              const reference = services.tsNodeToESTreeNodeMap.get(local)
+              for (let scope: Scope.Scope | null = context.sourceCode.getScope(reference); scope; scope = scope.upper) {
+                const variable = scope.set.get(local.text)
+                if (variable) {
+                  const definition = variable.defs[0]
+                  return definition?.type === 'ImportBinding'
+                    ? services.esTreeNodeToTSNodeMap.get(definition.node)
+                    : undefined
+                }
+              }
+            })
+          }
+          return AccessRules.isRuntimeReflection(node, file,
+            () => checker ??= file === source && services.program
+              ? typed(context).getTypeChecker() : isolatedChecker(file), imports)
+        },
       }
     })
   })

@@ -18,15 +18,17 @@ export function exceptionType(program: ts.Program): ts.Type | undefined {
   }
 }
 
-export function isThrows(node: ts.Decorator, checker: ts.TypeChecker): node is ts.Decorator & { expression: ts.CallExpression } {
+export function isThrows(
+  node: ts.Decorator,
+  bindingOf: (identifier: ts.Identifier) => ts.Node | undefined,
+): node is ts.Decorator & { expression: ts.CallExpression } {
   if (!ts.isMethodDeclaration(node.parent) || !ts.isCallExpression(node.expression)) return false
   const callee = node.expression.expression
   const named = ts.isIdentifier(callee)
   if (!named && (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'throws')) return false
   const local = named ? callee : callee.expression
   if (!ts.isIdentifier(local)) return false
-  // Inspect the local binding without resolving an external module in syntax-only mode.
-  const binding = checker.resolveName(local.text, local, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, true)?.declarations?.[0]
+  const binding = bindingOf(local)
   if (!binding) return false
   let clause: ts.ImportClause
   if (named && ts.isImportSpecifier(binding) && (binding.propertyName ?? binding.name).text === 'throws' && !binding.isTypeOnly)
@@ -38,12 +40,7 @@ export function isThrows(node: ts.Decorator, checker: ts.TypeChecker): node is t
 }
 
 export function isolatedChecker(file: ts.SourceFile): ts.TypeChecker {
-  const options: ts.CompilerOptions = {
-    noLib: true,
-    noResolve: true,
-    resolvePackageJsonImports: false,
-    types: [],
-  }
+  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] }
   const host = ts.createCompilerHost(options)
   host.getSourceFile = name => name === file.fileName ? file : undefined
   return ts.createProgram([file.fileName], options, host).getTypeChecker()
