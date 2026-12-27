@@ -70,8 +70,13 @@ test('only the package method decorator is exempt, including renamed imports', (
     '  @other() fourth() {}',
     '}',
     '@raises(Failure) class Invalid {}',
+    'class Multi { @checked.throws(First, Second) both() {} }',
+    'class Local { @throws(First, Second) both() {} }',
+    'function nested(raises) { class Hidden { @raises(Failure) run() {} } }',
   ].join('\n')
-  assert.deepEqual(select('no-reflection', lint(source)).map(d => d.line), [7, 8, 10])
+  const diagnostics = lint(source)
+  assert.deepEqual(diagnostics.filter(item => item.fatal), [])
+  assert.deepEqual(select('no-reflection', diagnostics).map(d => d.line), [7, 8, 10, 12, 13])
 })
 
 test('invalid decorator arguments are diagnosed by TypeScript and the checked rule', () => {

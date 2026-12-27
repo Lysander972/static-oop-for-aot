@@ -23,7 +23,10 @@ export function isThrows(node: ts.Decorator, checker: ts.TypeChecker): node is t
   const callee = node.expression.expression
   const named = ts.isIdentifier(callee)
   if (!named && (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'throws')) return false
-  const binding = checker.getSymbolAtLocation(named ? callee : callee.expression)?.declarations?.[0]
+  const local = named ? callee : callee.expression
+  if (!ts.isIdentifier(local)) return false
+  // Inspect the local binding without resolving an external module in syntax-only mode.
+  const binding = checker.resolveName(local.text, local, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, true)?.declarations?.[0]
   if (!binding) return false
   let clause: ts.ImportClause
   if (named && ts.isImportSpecifier(binding) && (binding.propertyName ?? binding.name).text === 'throws' && !binding.isTypeOnly)
@@ -35,7 +38,12 @@ export function isThrows(node: ts.Decorator, checker: ts.TypeChecker): node is t
 }
 
 export function isolatedChecker(file: ts.SourceFile): ts.TypeChecker {
-  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] }
+  const options: ts.CompilerOptions = {
+    noLib: true,
+    noResolve: true,
+    resolvePackageJsonImports: false,
+    types: [],
+  }
   const host = ts.createCompilerHost(options)
   host.getSourceFile = name => name === file.fileName ? file : undefined
   return ts.createProgram([file.fileName], options, host).getTypeChecker()
