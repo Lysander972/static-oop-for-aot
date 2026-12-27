@@ -77,6 +77,14 @@ test('only the package method decorator is exempt, including renamed imports', (
   const diagnostics = lint(source)
   assert.deepEqual(diagnostics.filter(item => item.fatal), [])
   assert.deepEqual(select('no-reflection', diagnostics).map(d => d.line), [7, 8, 10, 12, 13])
+  const host = ts.createCompilerHost(program.getCompilerOptions())
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => resolve(path) === fileName
+    ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
+  const project = ts.createProgram([fileName], program.getCompilerOptions(), host)
+  const config = staticOop({typed: false, parserOptions: {programs: [project]}})
+  const withProgram = linter.verify(source, config, fileName)
+  assert.deepEqual(select('no-reflection', withProgram).map(d => d.line), [7, 8, 10, 12, 13])
 })
 
 test('invalid decorator arguments are diagnosed by TypeScript and the checked rule', () => {

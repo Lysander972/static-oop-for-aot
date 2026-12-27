@@ -111,7 +111,7 @@ export function createPlugin(options: PluginOptions) {
         externalInputs: rule === StyleRule.Unknown ? ranges(file, options.externalInputTag) : [],
         isRuntimeReflection: node => {
           const services = context.sourceCode.parserServices
-          if (file === source && !services.program && ts.isDecorator(node)) {
+          if (file === source && ts.isDecorator(node)) {
             return !isThrows(node, local => {
               const reference = services.tsNodeToESTreeNodeMap.get(local)
               for (let scope: Scope.Scope | null = context.sourceCode.getScope(reference); scope; scope = scope.upper) {
