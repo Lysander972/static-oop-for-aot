@@ -34,7 +34,3 @@ The rules keep class identity, member access and exception flow static so an AOT
 `static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Class expressions, decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
 
 Use standard ESLint rules to override severity or disable an individual check. The preset includes Unicorn and ESLint Comments. The optional baseline is a map of project-relative paths to previous source text. Without it, checks apply to all declarations. The typed option defaults to true. Setting it to false is for syntax-only use without a TypeScript project.
-
-## Releases
-
-Run npm ci, npm run build and npm test. GitHub Actions verifies the package and publishes the tested tarball through npm Trusted Publishing on a matching version tag.
