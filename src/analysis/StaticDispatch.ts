@@ -10,7 +10,7 @@ export class StaticDispatch {
 
   public static readonly rule = pluginNamespace + '/no-reflection'
   public static readonly message =
-    '禁止动态基类、装饰器、原型反射、自定义 instanceof 和运行时替换方法；使用具名类、静态继承和声明式重写。'
+    '禁止动态基类、装饰器、原型反射、自定义 instanceof、运行时替换方法或将方法转为可写字段。使用方法签名或 readonly 字段。'
 
   private static readonly prototypeOperations = new Set([
     'create',
