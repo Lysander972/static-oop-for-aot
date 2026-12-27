@@ -38,6 +38,12 @@ export class StaticRules {
     boundaries: (file: ts.SourceFile) => BoundaryContext,
   ): void {
     if (sourceFile.text === baseline) return
+    if (!baseline) {
+      StaticRules.findings(sourceFile, rule, boundaries, node => {
+        report(node.getStart(sourceFile), messages[rule])
+      })
+      return
+    }
     const relativePath: string = sourceFile.fileName
     const previous: Map<string, number> = new Map()
     for (const finding of StaticRules.findings(
@@ -62,6 +68,7 @@ export class StaticRules {
     sourceFile: ts.SourceFile,
     rule: StyleRule,
     boundaries: (file: ts.SourceFile) => BoundaryContext,
+    report?: (node: ts.Node) => void,
   ): readonly StyleFinding[] {
     const findings: StyleFinding[] = []
     const printer: ts.Printer = ts.createPrinter({ removeComments: true })
@@ -80,14 +87,15 @@ export class StaticRules {
         ts.isBindingElement(node)
           ? Option.fromUndefined(ts.getNameOfDeclaration(node))
           : Option.None()
-      if (name.isSome()) {
+      if (!report && name.isSome()) {
         scope.push(
           String(node.kind) +
             ':' +
             printer.printNode(ts.EmitHint.Unspecified, name.value, sourceFile),
         )
       }
-      if (rule === StyleRule.Union && ts.isUnionTypeNode(node)) {
+      const union = rule === StyleRule.Union && ts.isUnionTypeNode(node)
+      if (union && !report) {
         const members: readonly string[] = node.types
           .map((member: ts.TypeNode): string =>
             printer.printNode(ts.EmitHint.Unspecified, member, sourceFile),
@@ -100,7 +108,7 @@ export class StaticRules {
       }
       if (
         rule === StyleRule.Union
-          ? StaticRules.isUnionProjection(node)
+          ? (union && !!report) || StaticRules.isUnionProjection(node)
           : rule === StyleRule.Runtime
             ? context.isRuntimeReflection(node)
             : rule === StyleRule.Catch
@@ -111,7 +119,8 @@ export class StaticRules {
                   (range): boolean => node.pos >= range.start && node.end <= range.end,
                 )
       ) {
-        findings.push({
+        if (report) report(node)
+        else findings.push({
           identity: JSON.stringify([
             scope,
             StaticRules.parentKind(node),
@@ -121,7 +130,7 @@ export class StaticRules {
         })
       }
       ts.forEachChild(node, visit)
-      if (name.isSome()) scope.pop()
+      if (!report && name.isSome()) scope.pop()
     }
     visit(sourceFile)
     return findings

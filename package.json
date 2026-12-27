@@ -20,7 +20,7 @@
   "scripts": {
     "prepare": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --stack-trace-limit=60 --test test/*.test.mjs",
     "check:style": "eslint src",
     "check:architecture": "requirements-trace architecture",
     "check": "npm run build && npm run check:architecture && npm run check:style"
