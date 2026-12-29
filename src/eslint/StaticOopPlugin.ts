@@ -1,6 +1,6 @@
 import { isolatedChecker, isThrows } from '../analysis/TypeInformation.js'
 import ts from 'typescript'
-import { relative, resolve, matchesGlob } from 'node:path'
+import { relative, resolve } from 'node:path'
 import type { Rule, Linter, Scope } from 'eslint'
 import { AccessRules } from '../rules/AccessRules.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
@@ -9,6 +9,7 @@ import { FieldPresence } from '../rules/FieldPresence.js'
 import { StaticOop, type RestrictedSelector } from './StaticOop.js'
 import { JsDocExempt } from '../analysis/JsDocExempt.js'
 import { StaticRules, StyleRule } from '../rules/StaticRules.js'
+import { ArrowTypeRules } from '../rules/ArrowTypeRules.js'
 import { TypeRules } from '../rules/TypeRules.js'
 
 export interface PluginOptions {
@@ -100,9 +101,17 @@ export function createPlugin(options: PluginOptions) {
       }
       for (const item of checker.check(source)[group]) report(item.position, item.message)
     })
-  const fields = new WeakMap<ts.Program, ReturnType<typeof FieldPresence.check>>()
-  const paths = new Set(options.files)
-  const patterns = (options.files ?? []).filter(path => /[*?{\[]/.test(path))
+  const fields: WeakMap<ts.Program, FieldPresence> = new WeakMap()
+  const presenceRule = (description: string, boxed: boolean): Rule.RuleModule =>
+    sourceRule(description, (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+      const program: ts.Program = typed(context)
+      let analysis: ReturnType<typeof fields.get> = fields.get(program)
+      if (analysis === undefined) {
+        analysis = FieldPresence.check(program)
+        fields.set(program, analysis)
+      }
+      for (const item of analysis.findings(source, boxed)) report(item.position, item.message)
+    })
   const ranges = (file: ts.SourceFile, tag?: string) => tag ? JsDocExempt.ranges(file, tag) : []
   const typeRule = (selector: string, description: string): Rule.RuleModule => ({
     meta: {type: 'problem', docs: {description}, schema: []},
@@ -164,6 +173,7 @@ export function createPlugin(options: PluginOptions) {
       'no-type-alias': typeRule('TSTypeAliasDeclaration', 'Reject type aliases.'),
       'no-any': typeRule('TSAnyKeyword', 'Reject explicit any.'),
       'no-computed-type': typeRule('TSConditionalType, TSInferType, TSMappedType, TSTemplateLiteralType', 'Reject computed types.'),
+      'no-redundant-arrow-type': sourceRule('Reject duplicate function types beside fully typed arrows.', ArrowTypeRules.check),
       [StyleRule.Union]: staticRule(StyleRule.Union, 'Reject new unions and union projections.'),
       [StyleRule.Runtime]: staticRule(StyleRule.Runtime, 'Require static member access.'),
       [StyleRule.Unknown]: staticRule(StyleRule.Unknown, 'Limit unknown to input and catch boundaries.'),
@@ -174,22 +184,8 @@ export function createPlugin(options: PluginOptions) {
       }),
       'checked-exceptions': exceptionRule('Enforce @throws declarations and catch coverage.', 'entries'),
       'no-redundant-throws': exceptionRule('Reject unnecessary @throws declarations.', 'redundant'),
-      'no-redundant-option': sourceRule('Reject optional fields with only present writes.', (source, report, context) => {
-        const program = typed(context)
-        let byFile = fields.get(program)
-        if (!byFile) {
-          const files = program.getSourceFiles().filter(file => {
-            if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) return false
-            if (!options.files) return true
-            const path = relative(context.cwd, file.fileName).replaceAll('\\', '/')
-            return paths.has(path) || patterns.some(pattern => matchesGlob(path, pattern))
-          })
-          byFile = FieldPresence.check(program, files)
-          fields.set(program, byFile)
-        }
-        for (const field of byFile.get(source) ?? [])
-          report(field.getStart(source), '字段 ' + field.name.getText() + ' 的所有写入均有值，移除 Option 包装。')
-      }),
+      'no-redundant-option': presenceRule('Reject Option wrappers with only present writes.', true),
+      'no-redundant-nullable': presenceRule('Reject nullable declarations with only non-null writes.', false),
     },
   }
 }

@@ -28,6 +28,13 @@ function lint(source, settings = {}) {
   return linter.verify(source, staticOop({ typed: false, ...settings }), 'sample.ts')
 }
 
+test('fully typed arrows forbid a duplicate binding type', () => {
+  const allowed = 'const read = (): number => 1'
+  const rejected = 'const read: () => number = (): number => 1'
+  assert.deepEqual(select('no-redundant-arrow-type', lint(allowed)), [])
+  assert.equal(select('no-redundant-arrow-type', lint(rejected)).length, 1)
+})
+
 test('field definite assignment bypasses initialization, including private fields and auto-accessors', () => {
   const source = [
     'class State {',
@@ -65,6 +72,7 @@ test('one flat config reports type, catch, throws, index and Option violations',
   assert.ok(file.text.startsWith('missing()', file.getPositionOfLineAndCharacter(first.line-1, first.column-1)))
   assert.deepEqual(select('no-redundant-option').map(d => d.message),
     ['fixed','constant','name'].map(name => '字段 ' + name + ' 的所有写入均有值，移除 Option 包装。'))
+  assert.deepEqual(select('no-redundant-nullable').map(d => d.message), ['字段 id 的所有写入均有值，移除可空标注。'])
   assert.deepEqual(select('list-subscript').map(d => file.text.split('\n')[d.line-1].trim()), ['export const byId = lookup[0]'])
   assert.ok(select('nominal-class').length > 0)
   assert.ok(select('catch-dispatch', lint('try { load() } catch (e) { throw e }')).length === 1)
@@ -124,6 +132,82 @@ function compileChecked(source, file = fileName) {
     ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
   return ts.createProgram([file], settings, host)
 }
+
+test('nullable declarations require a path that can actually supply a missing value', () => {
+  const source = [
+    "import { Option as O } from '@bloodyowl/boxed'",
+    'function check(flag: boolean, input: string | null, data: O<string>) {',
+    '  let both: string | null',
+    '  if (flag) both = "a"; else both = "b"',
+    '  let mixed: string | null = "a"',
+    '  if (flag) mixed = null',
+    '  const maybe: string | null = flag ? "a" : input',
+    '  const narrowed: string | undefined = input === null ? "" : input',
+    '  let later: string | undefined = "ok"',
+    '  const clear = () => { later = undefined }',
+    '  const initial: O<number> = O.Some(1)',
+    '  let boxed: O<number> = initial',
+    '  if (flag) boxed = O.fromNullable(0)',
+    '  let changing: O<string> = O.Some("")',
+    '  changing = flag ? O.None() : data',
+    '  const opaque: O<string> = O.fromNullable(input)',
+    '  let unset: string | undefined',
+    '  if (flag) unset = "yes"',
+    '  return unset',
+    '}',
+    'class State {',
+    '  value: string | null = ""',
+    '  optional?: string = ""',
+    '  delayed?: string',
+    '  set() { this["value"] = null; delete this.optional; this.delayed = "" }',
+    '  constructor(readonly key: string | null = "") {}',
+    '}',
+    'interface Item { label: string | null; code?: number }',
+    'const a: Item = { label: "A", code: 0 }',
+    'const b: Item = { label: "B" }',
+  ].join('\n')
+  const project = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(project).map(d => d.messageText), [])
+  const config = { parserOptions: { programs: [project] } }
+  const result = linter.verify(source, staticOop(config), fileName)
+  assert.deepEqual(result.filter(d => d.fatal), [])
+  assert.deepEqual(select('no-redundant-nullable', result).map(d => [d.line, d.severity]), [[3,2],[8,2],[28,2]])
+  assert.deepEqual(select('no-redundant-option', result).map(d => [d.line, d.severity]), [[11,2],[12,2]])
+  const disabled = linter.verify(source, staticOop({...config, rules: {'static-oop/no-redundant-nullable': false}}), fileName)
+  assert.deepEqual(select('no-redundant-nullable', disabled), [])
+  assert.deepEqual(select('no-redundant-option', disabled), select('no-redundant-option', result))
+})
+
+test('construction paths, generic inputs and bulk writes preserve possible absence', () => {
+  const source = [
+    "import { Option } from '@bloodyowl/boxed'",
+    'class Fields {',
+    '  ready?: number',
+    '  partial?: number',
+    '  cleared: number | null = 0',
+    '  constructor(flag: boolean) {',
+    '    if (flag) this.ready = 1; else this.ready = 0',
+    '    if (flag) return',
+    '    this.partial = 2',
+    '  }',
+    '}',
+    'function update<T, S extends string>(obj: Fields, input: T, key: S) {',
+    '  Object.assign(obj, { ["cleared"]: null })',
+    '  const maybe: T | null = input',
+    '  const definite: S | null = key',
+    '  const required = Option.fromUndefined(key)',
+    '  const optional = Option.fromNullable(input)',
+    '  let item: string | undefined = ""',
+    '  ;[item] = [] as string[]',
+    '  return [maybe, definite, required, optional, item]',
+    '}',
+  ].join('\n')
+  const project = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(project).map(d => d.messageText), [])
+  const result = linter.verify(source, staticOop({parserOptions:{programs:[project]}}), fileName)
+  assert.deepEqual(select('no-redundant-nullable', result).map(d => d.line), [3,15])
+  assert.deepEqual(select('no-redundant-option', result).map(d => d.line), [16])
+})
 
 test('the installed throws decorator accepts method implementations only', () => {
   const allowed = ['run() {}', 'static run() {}', 'private run() {}', 'protected run() {}',
@@ -738,6 +822,9 @@ test('cross-file analysis resolves clearing writes and overloaded method decorat
     '缺少覆盖 DetailError 的 @throws 装饰器声明。',
   ])
   const result = linter.verify(file.text, config, fileName)
+  assert.deepEqual(select('no-redundant-nullable',result), [])
+  const onlySample = staticOop({files:['test/sample.ts'], parserOptions:{programs:[shared]}})
+  assert.deepEqual(select('no-redundant-nullable', linter.verify(file.text, onlySample, fileName)), [])
   assert.deepEqual(select('no-redundant-option',result).map(d=>d.message),
     ['constant','name'].map(name=>'字段 '+name+' 的所有写入均有值，移除 Option 包装。'))
 })

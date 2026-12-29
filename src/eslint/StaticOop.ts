@@ -62,6 +62,7 @@ export class StaticOop {
         arrowParameter: true,
         memberVariableDeclaration: true,
         variableDeclaration: true,
+        variableDeclarationIgnoreFunction: true,
         arrayDestructuring: true,
         objectDestructuring: true,
       },

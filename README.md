@@ -92,7 +92,10 @@ class Reader {
 
 The exception hierarchy and Option implementation are fixed. Remove `exceptionRoot`
 and `optionContract` from previous configurations. `static-oop/no-redundant-option`
-checks `Option` fields from `@bloodyowl/boxed`. Each nullish default requires a reason
+checks `@bloodyowl/boxed` variables and fields whose writes always produce `Some`.
+`static-oop/no-redundant-nullable` reports a nullable variable or field when every
+write is non-nullish. Both checks use the project's TypeScript types and run by
+default in typed mode. Each nullish default requires a reason
 on its owning declaration via `@fallback`.
 
 `static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Only the method decorator imported as a named or namespace member from `@lilysandros/checked-exceptions` is exempt. Class expressions, other decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.

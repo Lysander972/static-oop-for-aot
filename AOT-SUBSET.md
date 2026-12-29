@@ -19,6 +19,7 @@
 | `no-union` | 字符串或数字字面量索引的类型投影 | 联合类型、动态索引投影及模板字面量类型 |
 | `no-type-assertion` | 类型注解、初始化、`satisfies`、控制流收窄 | `as`、尖括号断言、字段及变量的确定赋值断言。表达式后的非空断言另由 TypeScript ESLint 拒绝 |
 | `no-internal-unknown` | `catch` 绑定、Promise 拒绝回调的错误形参、配置并说明来源的外部输入 | 普通内部声明使用 `unknown` |
+| `no-redundant-arrow-type` | 箭头上写全形参与返回类型；仅通过箭头表达函数类型 | 声明处再抄写 `Write`、`(x: number) => void` 等与箭头重复的类型 |
 
 ## 对象、调用和数组
 
@@ -92,7 +93,8 @@ export class Update {
 | `no-redundant-throws` | 仅声明可能逸出的类型 | 重复类型、已由父类覆盖的子类、已处理或不会逸出的类型 |
 | `catch-dispatch` | 绑定为 `unknown`，类型分派从具体到一般，末尾 `else` 原样重抛 | 错误的绑定类型、非类型分派、丢失原异常。分支顺序和受检类型覆盖由异常检查共同验证 |
 | `require-fallback-reason` | 所属方法、构造器或访问器上逐处说明 `@fallback` 理由 | `??`、`??=` 缺少登记，空理由或借用外层登记 |
-| `no-redundant-option` | 字段存在缺值的写入 | `Option` 字段的已知写入全部有值 |
+| `no-redundant-option` | 变量或字段可能写入 `None` | 变量或字段的所有赋值都保证为 `Some`，必须移除 `Option` 包装 |
+| `no-redundant-nullable` | 存在可能缺值的赋值路径 | 变量或字段的所有赋值都非空，必须移除多余的 `null`、`undefined` 或字段 `?` 标注 |
 
 实例及静态方法实现可使用 `@throws`。重载共享实现声明。构造器、访问器、对象方法、箭头和函数表达式从执行位置传递异常。接口或抽象签名关联项目内实现。保存、复制或返回回调本身不执行回调。调用时检查当时可达的元素，副本后续写入与原集合分开。
 

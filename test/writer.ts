@@ -8,5 +8,6 @@ export class Caller {
 }
 
 export function clear(target: Fields): void {
+  target.id = null
   target.fixed = Option.None()
 }

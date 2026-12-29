@@ -92,6 +92,7 @@ export function staticOop(options?: StaticOopOptions): Linter.Config[] {
       [rule('no-redundant-throws')]: 'off',
       [rule('list-subscript')]: 'off',
       [rule('no-redundant-option')]: 'off',
+      [rule('no-redundant-nullable')]: 'off',
     },
   })
   return configs.filter(entry => entry.files?.length !== 0)

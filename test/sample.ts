@@ -74,6 +74,7 @@ export class Reader {
 }
 
 export class Fields {
+  id: number | null = 1
   fixed: O<number> = O.Some(1)
   constant: O<number> = O.fromUndefined(1)
   changing: O<number> = O.Some(2)
