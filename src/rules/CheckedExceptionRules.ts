@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { CallTargets, type Bindings, type CallTarget } from '../analysis/CallTargets.js'
 import assert from 'node:assert/strict'
 import { Option } from '@bloodyowl/boxed'
 import { exceptionType, isThrows } from '../analysis/TypeInformation.js'
@@ -25,6 +26,10 @@ interface Finding {
 }
 
 interface Findings {
+  readonly targets: CallTargets
+  readonly bindings: Bindings
+  readonly active: Set<ts.Node>
+  readonly cache: WeakMap<ts.Node, readonly ExceptionType[]>
   readonly entries: Finding[]
   readonly redundant: Finding[]
   readonly caught: Map<ts.Symbol, readonly ExceptionType[]>
@@ -33,6 +38,7 @@ interface Findings {
 export class CheckedExceptionRules {
   private readonly root: ts.Type | undefined
   private readonly checker: ts.TypeChecker
+  private readonly cache = new WeakMap<ts.Node, readonly ExceptionType[]>()
   private readonly results = new WeakMap<ts.SourceFile, Findings>()
 
   public constructor(program: ts.Program) {
@@ -44,7 +50,10 @@ export class CheckedExceptionRules {
     const previous = this.results.get(source)
     if (previous) return previous
     const { checker, root } = this
-    const findings: Findings = { entries: [], redundant: [], caught: new Map() }
+    const findings: Findings = {
+      entries: [], redundant: [], caught: new Map(), targets: new CallTargets(checker),
+      bindings: new Map(), active: new Set(), cache: this.cache,
+    }
     this.results.set(source, findings)
     if (!root) return findings
     const visit: (node: ts.Node) => void = (node: ts.Node): void => {
@@ -72,6 +81,13 @@ export class CheckedExceptionRules {
       }
       ts.forEachChild(node, visit)
     }
+    for (const effect of CheckedExceptionRules.effects(source, checker, root, findings)) {
+      if (!effect.rethrowBinding)
+        findings.entries.push({
+          position: effect.node.getStart(),
+          message: '顶层必须捕获受检异常 ' + checker.typeToString(effect.type) + '。',
+        })
+    }
     visit(source)
     return findings
   }
@@ -82,10 +98,9 @@ export class CheckedExceptionRules {
     root: ts.Type,
     findings: Findings,
   ): void {
-    const body = declaration.body
-    assert(body)
+    const actual = CheckedExceptionRules.functionEffects(declaration, checker, root, findings)
+    if (!ts.isMethodDeclaration(declaration) || !ts.isClassLike(declaration.parent)) return
     const declared = CheckedExceptionRules.throwsTypes(declaration, checker, root, findings.entries)
-    const actual = CheckedExceptionRules.effects(body, checker, root, findings)
     const escaping: readonly ExceptionType[] = actual.filter(
       (exception: ExceptionType): boolean => !exception.rethrowBinding,
     )
@@ -166,7 +181,8 @@ export class CheckedExceptionRules {
   ): readonly ExceptionType[] {
     const effects: ExceptionType[] = []
     const collect: (node: ts.Node) => void = (node: ts.Node): void => {
-      if (ts.isFunctionLike(node)) return
+      if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
+      if (ts.isPropertyDeclaration(node) && !CheckedExceptionRules.isStatic(node)) return
       if (ts.isTryStatement(node)) {
         const attempted: readonly ExceptionType[] = CheckedExceptionRules.effects(
           node.tryBlock,
@@ -202,8 +218,11 @@ export class CheckedExceptionRules {
         effects.push(
           ...CheckedExceptionRules.throwEffects(node.expression, checker, root, findings),
         )
-      if (ts.isCallExpression(node) || ts.isNewExpression(node))
-        effects.push(...CheckedExceptionRules.callEffects(node, checker, root))
+      if (ts.isCallExpression(node) || ts.isNewExpression(node) ||
+          ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+        for (const effect of CheckedExceptionRules.callEffects(node, checker, root, findings))
+          effects.push({ ...effect, node })
+      }
       ts.forEachChild(node, collect)
     }
     collect(body)
@@ -267,19 +286,132 @@ export class CheckedExceptionRules {
     return effects
   }
 
-  private static callEffects(
-    node: ts.CallLikeExpression,
+  private static isStatic(field: ts.PropertyDeclaration): boolean {
+    return (ts.getCombinedModifierFlags(field) & ts.ModifierFlags.Static) !== 0
+  }
+
+  private static functionEffects(
+    declaration: ts.FunctionLikeDeclaration,
     checker: ts.TypeChecker,
     root: ts.Type,
+    findings: Findings,
+    args?: readonly ts.Expression[],
   ): readonly ExceptionType[] {
-    const declaration = checker.getResolvedSignature(node)?.declaration
-    if (!declaration || !ts.isMethodDeclaration(declaration)) return []
-    // Overload signatures share the implementation's decorators.
-    const implementation = declaration.body
-      ? declaration
-      : checker.getSymbolAtLocation(declaration.name)?.declarations
-          ?.find(item => ts.isMethodDeclaration(item) && item.body)
-    return implementation ? CheckedExceptionRules.throwsTypes(implementation, checker, root) : []
+    const effects: ExceptionType[] = []
+    for (const [index, parameter] of declaration.parameters.entries()) {
+      const argument = args?.[index]
+      if (parameter.initializer && (!argument || checker.getTypeAtLocation(argument).flags & ts.TypeFlags.Undefined))
+        effects.push(...CheckedExceptionRules.effects(parameter.initializer, checker, root, findings))
+    }
+    if (declaration.body)
+      effects.push(...CheckedExceptionRules.effects(declaration.body, checker, root, findings))
+    return effects.filter(effect => !effect.rethrowBinding)
+  }
+
+  private static invoke(
+    target: CallTarget,
+    args: readonly ts.Expression[],
+    checker: ts.TypeChecker,
+    root: ts.Type,
+    findings: Findings,
+  ): readonly ExceptionType[] {
+    const { declaration } = target
+    const method = ts.isMethodDeclaration(declaration) && ts.isClassLike(declaration.parent)
+    const declared = method ? CheckedExceptionRules.throwsTypes(declaration, checker, root) : []
+    if (findings.active.has(declaration)) return declared
+    const bindings = findings.targets.bind(target, args, findings.bindings)
+    // A method publishes its declared exceptions. Callback parameters add effects at each invocation.
+    if (method && bindings.size === 0) return declared
+    const cacheable = bindings.size === 0 && !findings.active.size &&
+      !declaration.parameters.some(parameter => parameter.initializer)
+    const previous = cacheable && findings.cache.get(declaration)
+    if (previous) return previous
+    findings.active.add(declaration)
+    // Validate each body in its own file. Inference at other call sites only consumes escaping types.
+    const context: Findings = { ...findings, bindings, entries: [], caught: new Map(findings.caught) }
+    const actual = CheckedExceptionRules.functionEffects(declaration, checker, root, context, args)
+    findings.active.delete(declaration)
+    if (cacheable) findings.cache.set(declaration, actual)
+    return [...declared, ...actual.filter(effect =>
+      !declared.some(item => CheckedExceptionRules.inherits(effect.type, item.type, checker)))]
+  }
+
+  private static construction(
+    owner: ts.ClassLikeDeclaration,
+    args: readonly ts.Expression[],
+    checker: ts.TypeChecker,
+    root: ts.Type,
+    findings: Findings,
+  ): readonly ExceptionType[] {
+    if (findings.active.has(owner)) return []
+    findings.active.add(owner)
+    const effects: ExceptionType[] = []
+    for (const member of owner.members) {
+      if (ts.isPropertyDeclaration(member) && !CheckedExceptionRules.isStatic(member) && member.initializer)
+        effects.push(...CheckedExceptionRules.effects(member.initializer, checker, root, { ...findings, entries: [] }))
+    }
+    const constructor = owner.members.filter(ts.isConstructorDeclaration).find(member => member.body)
+    if (constructor) {
+      const target = { declaration: constructor, bindings: findings.bindings }
+      effects.push(...CheckedExceptionRules.invoke(target, args, checker, root, findings))
+    } else {
+      const base = owner.heritageClauses?.find(item => item.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]
+      const parent = base && checker.getTypeAtLocation(base.expression).getSymbol()?.valueDeclaration
+      if (parent && ts.isClassLike(parent))
+        effects.push(...CheckedExceptionRules.construction(parent, args, checker, root, findings))
+    }
+    findings.active.delete(owner)
+    return effects
+  }
+
+  private static callEffects(
+    node: ts.CallExpression | ts.NewExpression | ts.PropertyAccessExpression | ts.ElementAccessExpression,
+    checker: ts.TypeChecker,
+    root: ts.Type,
+    findings: Findings,
+  ): readonly ExceptionType[] {
+    const { targets, bindings } = findings
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node.argumentExpression)
+      if (!symbol || !(symbol.flags & ts.SymbolFlags.Accessor)) return []
+      const parent = node.parent
+      const assignment = ts.isBinaryExpression(parent) && parent.left === node &&
+        parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      const update = (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
+        (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken)
+      const effects: ExceptionType[] = []
+      for (const declaration of symbol.declarations ?? []) {
+        if (ts.isGetAccessorDeclaration(declaration) && !(assignment && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken))
+          effects.push(...CheckedExceptionRules.invoke({declaration, bindings}, [], checker, root, findings))
+        if (ts.isSetAccessorDeclaration(declaration) && (assignment || update))
+          effects.push(...CheckedExceptionRules.invoke({declaration, bindings}, assignment ? [parent.right] : [], checker, root, findings))
+      }
+      return effects
+    }
+
+    const args = node.arguments ?? []
+    if (ts.isNewExpression(node) || node.expression.kind === ts.SyntaxKind.SuperKeyword) {
+      const owner = checker.getTypeAtLocation(node.expression).getSymbol()?.valueDeclaration
+      if (owner && ts.isClassLike(owner))
+        return CheckedExceptionRules.construction(owner, args, checker, root, findings)
+    }
+    const resolved = targets.resolve(node.expression, bindings)
+    if (resolved.length)
+      return resolved.flatMap(target => CheckedExceptionRules.invoke(target, args, checker, root, findings))
+    const signature = checker.getResolvedSignature(node)?.declaration
+    const implementation = signature && targets.implementation(signature)
+    if (implementation)
+      return CheckedExceptionRules.invoke({ declaration: implementation, bindings }, args, checker, root, findings)
+
+    // With only a callable parameter signature available, account for possible callback execution.
+    const effects: ExceptionType[] = []
+    for (const argument of args) {
+      const type = checker.getContextualType(argument)
+      if (!type?.getNonNullableType().getCallSignatures().length) continue
+      for (const target of targets.resolve(argument, bindings))
+        effects.push(...CheckedExceptionRules.invoke(target, [], checker, root, findings))
+    }
+    return effects
   }
 
   private static catchEffects(

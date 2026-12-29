@@ -27,6 +27,25 @@ function lint(source, settings = {}) {
   return linter.verify(source, staticOop({ typed: false, ...settings }), 'sample.ts')
 }
 
+test('field definite assignment bypasses initialization, including private fields and auto-accessors', () => {
+  const source = [
+    'class State {',
+    '  value!: string',
+    '  private readonly id!: number',
+    '  #name!: string',
+    '  static instance!: State',
+    '  accessor title!: string',
+    '  ready = !false',
+    '  readonly label: string',
+    '  constructor() { this.label = "ready" }',
+    '}',
+  ].join('\n')
+  const result = lint(source)
+  assert.deepEqual(result.filter(d => d.fatal), [])
+  assert.deepEqual(select('no-type-assertion', result).map(d => d.line), [2, 3, 4, 5, 6])
+  assert.deepEqual(select('no-type-assertion', lint(source, {rules: {'static-oop/no-type-assertion': false}})), [])
+})
+
 test('one flat config reports type, catch, throws, index and Option violations', () => {
   assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d => d.messageText), [])
   assert.deepEqual(messages.filter(d => d.fatal), [])
@@ -85,6 +104,99 @@ test('only the package method decorator is exempt, including renamed imports', (
   const config = staticOop({typed: false, parserOptions: {programs: [project]}})
   const withProgram = linter.verify(source, config, fileName)
   assert.deepEqual(select('no-reflection', withProgram).map(d => d.line), [7, 8, 10, 12, 13])
+})
+
+test('inferred exceptions follow execution across files and stop at catches and method contracts', () => {
+  const provider = `
+    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    export class Failure extends CheckedException {}
+    export class WriteFailure extends CheckedException {}
+    export function read(): number { throw new Failure() }
+    export const load: () => number = () => read()
+    export function run(fn: () => void) { fn() }
+    export function forward(fn: () => void) { run(fn) }
+    export function defer(fn: () => void): () => void { return () => fn() }
+    export function consume(fn: () => void) {
+      try { fn() } catch (e) { if (e instanceof Failure) return; else { throw e } }
+    }
+    export function recursive(n: number): number { return n ? recursive(n-1) : read() }
+    export function defaults(value = read()) { return value }
+    export class Task {
+      get value() { return read() }
+      set value(v: number) { throw new WriteFailure() }
+      @throws(Failure) static execute() { read() }
+      static run(fn: () => void) { fn() }
+    }
+    export class Init { x = read() }
+    export class Base { constructor() { read() } }
+    export class Derived extends Base {}
+    export class Scheduled {
+      constructor(private readonly fn: () => void) {}
+      run() { this.fn() }
+    }
+  `
+  const consumer = `
+    import { throws } from '@lilysandros/checked-exceptions'
+    import { Failure, read, load as alias, forward, consume, defer, recursive, defaults, Task, Init, Derived, Scheduled } from './sample.js'
+    const task = new Task()
+    const delayed = defer(alias)
+    const job = new Scheduled(alias)
+    const safeJob = new Scheduled(() => 1)
+    const object = { invoke() { read() } }
+    class Caller {
+      arrow() { const job: () => number = () => alias(); job() }
+      iife() { (function () { read() })() }
+      direct() { object.invoke() }
+      forwarded() { forward(() => read()) }
+      method() { Task.run(Task.execute) }
+      external() { [1].forEach(() => read()) }
+      saved() { defer(() => read()) }
+      later() { delayed() }
+      stored() { job.run() }
+      separate() { safeJob.run() }
+      immediate() { new Scheduled(() => read()).run() }
+      handled() { consume(alias) }
+      safe() { forward(() => 1) }
+      caught() { try { alias() } catch (e) { if (e instanceof Failure) return; else { throw e } } }
+      rethrow() { try { alias() } catch (e) { throw e } }
+      recurse() { recursive(2) }
+      field() { new Init() }
+      base() { new Derived() }
+      getter() { return task.value }
+      setter() { task.value = 3 }
+      omitted() { defaults() }
+      supplied() { defaults(42) }
+      @throws(Failure) declared() { forward(alias) }
+      @throws(Failure) redundant() { consume(alias) }
+    }
+    alias()
+  `
+  const caller = resolve(cwd, 'test/writer.ts')
+  const sources = new Map([[fileName, provider], [caller, consumer]])
+  const host = ts.createCompilerHost(program.getCompilerOptions())
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => {
+    const text = sources.get(resolve(path))
+    return text === undefined ? load(path, ...args) : ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
+  }
+  const typed = ts.createProgram([...sources.keys()], program.getCompilerOptions(), host)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.messageText), [])
+  const config = staticOop({parserOptions: {programs: [typed]}})
+  const result = linter.verify(consumer, config, caller)
+  const lines = consumer.split('\n')
+  assert.deepEqual(result.filter(d => d.fatal), [])
+  assert.deepEqual(select('checked-exceptions', result).map(d => [lines[d.line-1].trim().split('(')[0], d.message]), [
+    ...['arrow', 'iife', 'direct', 'forwarded', 'method', 'external', 'later', 'stored', 'immediate', 'rethrow', 'recurse', 'field', 'base', 'getter']
+      .map(name => [name, '缺少覆盖 Failure 的 @throws 装饰器声明。']),
+    ['setter', '缺少覆盖 WriteFailure 的 @throws 装饰器声明。'],
+    ['omitted', '缺少覆盖 Failure 的 @throws 装饰器声明。'],
+    ['alias', '顶层必须捕获受检异常 Failure。'],
+  ])
+  assert.deepEqual(select('no-redundant-throws', result).map(d => lines[d.line-1].trim()),
+    ['@throws(Failure) redundant() { consume(alias) }'])
+  const definitions = linter.verify(provider, config, fileName)
+  assert.deepEqual(select('checked-exceptions', definitions), [])
+  assert.deepEqual(select('no-redundant-throws', definitions), [])
 })
 
 test('invalid decorator arguments are diagnosed by TypeScript and the checked rule', () => {

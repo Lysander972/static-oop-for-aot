@@ -17,6 +17,10 @@ export default [ ...plugin.configs.recommended ]
 Run ESLint normally. The preset uses the TypeScript project service by default.
 Supply `parserOptions` to share an existing project.
 
+`static-oop/no-type-assertion` rejects `as` and definite assignment assertions on
+fields, including `private id!: string`, static fields and auto-accessors. Initialize
+the field at its declaration or assign it in the constructor.
+
 ## Checked exceptions
 
 Install the same `@lilysandros/checked-exceptions` release as an application dependency.
@@ -47,7 +51,14 @@ class Reader {
 - `static-oop/checked-exceptions` checks direct throws, calls, typed catches and rethrows.
   Use `@throws(A, B)` for multiple classes. A superclass covers its subclasses.
   Each exception class must extend `CheckedException`. JSDoc tags have no effect.
-  Handle exceptions locally in functions that cannot take method decorators.
+  Functions, arrows, object literal methods, constructors and accessors infer escaping
+  exceptions. A caller must catch them or declare them on the enclosing class method.
+  Top-level code must catch them. Constructing an instance includes its field initializers.
+  Reading a getter and assigning to a setter check the corresponding accessor.
+- Creating a callback defers its exceptions until invocation. For example, passing
+  `() => Reader.read(path)` to a function that calls it propagates `ReadFailure`
+  unless that function catches it. When only a callback parameter signature is
+  available, the rule assumes that the callee may invoke the callback.
 - `static-oop/no-redundant-throws` reports repeated types, subclasses already covered
   by a declared parent, and types that cannot escape the method.
 - Both rules are enabled by default and disabled in syntax-only mode.

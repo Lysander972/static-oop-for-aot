@@ -120,6 +120,10 @@ export class StaticOop {
       selector: 'TSAsExpression',
       message: '禁止 as 断言；用显式类型、schema 收窄或受检工厂表达。',
     }
+    const fieldAssertion: RestrictedSelector = {
+      selector: 'PropertyDefinition[definite=true], AccessorProperty[definite=true]',
+      message: '禁止字段上的确定赋值断言 !，请在声明或构造器中初始化字段。',
+    }
     const restrictedSyntax: RestrictedSelector[] = [
       {
         selector: 'TSTypePredicate',
@@ -172,7 +176,7 @@ export class StaticOop {
       ].join(', '),
       message: '使用可按类型或代码识别的具名异常，并将诊断信息、上下文及原始原因分字段保存。',
     }
-    return { typeAssertion, exportedDeclarations, restrictedSyntax, namedFailure }
+    return { typeAssertion, fieldAssertion, exportedDeclarations, restrictedSyntax, namedFailure }
   }
 
   public static attributes(paths: readonly string[], names: readonly string[]): string {

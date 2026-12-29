@@ -133,10 +133,10 @@ export function createPlugin(options: PluginOptions) {
     })
   })
   return {
-    meta: {name: 'static-oop-for-aot', version: '0.5.1'},
+    meta: {name: 'static-oop-for-aot', version: '0.5.2'},
     rules: {
       'declarations': syntaxRule(...syntax.restrictedSyntax),
-      'no-type-assertion': syntaxRule(syntax.typeAssertion),
+      'no-type-assertion': syntaxRule(syntax.typeAssertion, syntax.fieldAssertion),
       'named-exports': syntaxRule(syntax.exportedDeclarations),
       'named-errors': syntaxRule(syntax.namedFailure),
       'no-inline-object': typeRule('TSTypeLiteral', 'Require named object contracts.'),
