@@ -89,7 +89,7 @@ const allowed = [
 ]
 const rejectedDeclarations = [
   ['no-type-alias','export §type Identifier=number'],
-  ['named-exports','§export const label:string="actor"'],
+  ['named-exports','§export { Examples as PublicExamples }'],
   ['nominal-class','export §class Structural {public readonly id:number=1}'],
   ['no-redundant-option','export class Always {private constructor(){} §public readonly value:Option<number>=Option.Some(1)}'],
   ['no-redundant-nullable','export class Present {private constructor(){} §public readonly value?:number=1}'],

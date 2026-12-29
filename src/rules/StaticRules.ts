@@ -1,4 +1,5 @@
 import { Expression } from '../analysis/Expression.js'
+import type { ReviewRange } from '../analysis/JsDocExempt.js'
 import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 
@@ -14,21 +15,25 @@ export enum StyleRule {
   Runtime = 'no-reflection',
 }
 
-const messages: Record<StyleRule, string> = {
-  [StyleRule.Union]: '禁止新增联合类型或联合投影；可空使用 Option，有限值域直接使用枚举。',
-  [StyleRule.Catch]: 'catch 的绑定使用显式 unknown；类型分派使用 if 链并在最终 else 原样重抛。',
-  [StyleRule.Unknown]: 'unknown 只允许用于 catch 或已说明理由的外部输入边界。',
-  [StyleRule.Runtime]:
-    '禁止动态基类、除 @throws 外的装饰器、原型反射、自定义 instanceof、运行时替换方法、将方法转为可写字段、计算键和属性存在性探测。使用方法签名或 readonly 字段。',
-}
-
 export interface BoundaryContext {
-  readonly externalInputs: readonly { readonly start: number; readonly end: number }[]
+  readonly externalInputs: readonly ReviewRange[]
   readonly isRuntimeReflection: (node: ts.Node) => boolean
 }
 
 export class StaticRules {
   private constructor() {}
+  private static message(rule: StyleRule): string {
+    switch (rule) {
+      case StyleRule.Union:
+        return '禁止新增联合类型或联合投影；可空使用 Option，有限值域直接使用枚举。'
+      case StyleRule.Catch:
+        return 'catch 的绑定使用显式 unknown；类型分派使用 if 链并在最终 else 原样重抛。'
+      case StyleRule.Unknown:
+        return 'unknown 只允许用于 catch 或已说明理由的外部输入边界。'
+      case StyleRule.Runtime:
+        return '禁止动态基类、除 @throws 外的装饰器、原型反射、自定义 instanceof、运行时替换方法、将方法转为可写字段、计算键和属性存在性探测。使用方法签名或 readonly 字段。'
+    }
+  }
 
   public static check(
     sourceFile: ts.SourceFile,
@@ -53,7 +58,7 @@ export class StaticRules {
       if (count.isSome() && count.value > 0) {
         previous.set(finding.identity, count.value - 1)
       } else {
-        report(finding.position, messages[rule])
+        report(finding.position, StaticRules.message(rule))
       }
     }
   }
@@ -66,8 +71,8 @@ export class StaticRules {
     const findings: StyleFinding[] = []
     const printer: ts.Printer = ts.createPrinter({ removeComments: true })
     const scope: string[] = []
-    const context = boundaries(sourceFile)
-    const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    const context: BoundaryContext = boundaries(sourceFile)
+    const visit = (node: ts.Node): void => {
       const name: Option<ts.DeclarationName> =
         ts.isDeclarationStatement(node) ||
         ts.isFunctionLike(node) ||
@@ -108,7 +113,7 @@ export class StaticRules {
               : node.kind === ts.SyntaxKind.UnknownKeyword &&
                 !StaticRules.isRejectionBinding(node) &&
                 !context.externalInputs.some(
-                  (range): boolean => node.pos >= range.start && node.end <= range.end,
+                  (range: ReviewRange): boolean => node.pos >= range.start && node.end <= range.end,
                 )
       ) {
         findings.push({
@@ -127,8 +132,8 @@ export class StaticRules {
     return findings
   }
 
-  private static parentKind(node: ts.Node): ts.SyntaxKind | null {
-    if (node.parent === undefined) return null
+  private static parentKind(node: ts.Node): ts.SyntaxKind {
+    if (ts.isSourceFile(node)) return ts.SyntaxKind.Unknown
     return node.parent.kind
   }
 
@@ -152,17 +157,15 @@ export class StaticRules {
   }
 
   private static violatesCatch(clause: ts.CatchClause): boolean {
-    const binding: Option<ts.VariableDeclaration> = Option.fromUndefined(
-      clause.variableDeclaration,
-    )
+    const binding: Option<ts.VariableDeclaration> = Option.fromUndefined(clause.variableDeclaration)
     if (binding.isNone()) return false
     const { name, type }: ts.VariableDeclaration = binding.value
     if (!ts.isIdentifier(name) || type?.kind !== ts.SyntaxKind.UnknownKeyword) return true
     const branches: readonly ts.IfStatement[] = clause.block.statements.filter(ts.isIfStatement)
     if (branches.length === 0) return false
     if (branches.length !== 1 || clause.block.statements.length !== 1) return true
-    let current = branches[0]
-    if (!current) return false
+    let current: ReturnType<Option<ts.IfStatement>['toUndefined']> = branches[0]
+    if (typeof current === 'undefined') return false
     for (;;) {
       if (!StaticRules.matchesException(current.expression, name.text)) return true
       const otherwise: Option<ts.Statement> = Option.fromUndefined(current.elseStatement)
@@ -171,12 +174,12 @@ export class StaticRules {
         current = otherwise.value
       } else {
         if (!ts.isBlock(otherwise.value) || otherwise.value.statements.length !== 1) return true
-        const rethrow = otherwise.value.statements[0]
+        const rethrow: Option<ts.Statement> = Option.fromUndefined(otherwise.value.statements[0])
         return (
-          !rethrow ||
-          !ts.isThrowStatement(rethrow) ||
-          !ts.isIdentifier(rethrow.expression) ||
-          rethrow.expression.text !== name.text
+          rethrow.isNone() ||
+          !ts.isThrowStatement(rethrow.value) ||
+          !ts.isIdentifier(rethrow.value.expression) ||
+          rethrow.value.expression.text !== name.text
         )
       }
     }

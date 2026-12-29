@@ -1,28 +1,23 @@
 import { staticOop } from 'static-oop-for-aot'
 
 export default [
+  {
+    files: ['*.mjs'],
+    rules: {
+      eqeqeq: ['error', 'always'],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'Program > VariableDeclaration, Program > ExportNamedDeclaration > VariableDeclaration',
+          message: '禁止顶层变量声明，包括导出的变量。',
+        },
+      ],
+    },
+  },
   ...staticOop({
     files: ['src/**/*.ts'],
     externalInputTag: 'externalInput',
-    rules: {
-      'static-oop/no-inline-object': false,
-      'static-oop/require-fallback-reason': false,
-      'static-oop/no-reflection': false,
-      'static-oop/declarations': false,
-      'static-oop/no-union': false,
-      'static-oop/named-errors': false,
-      'static-oop/named-exports': false,
-      'static-oop/no-type-alias': false,
-      'static-oop/no-type-assertion': false,
-      '@typescript-eslint/typedef': false,
-      '@typescript-eslint/explicit-function-return-type': false,
-      '@typescript-eslint/strict-boolean-expressions': false,
-      '@typescript-eslint/no-unnecessary-condition': false,
-      'static-oop/nominal-class': false,
-    },
+    rules: 'all',
   }),
-  {
-    files: ['src/index.ts'],
-    rules: { 'static-oop/no-computed-type': 'off' },
-  },
 ]

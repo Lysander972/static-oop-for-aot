@@ -10,19 +10,22 @@
   "type": "module",
   "files": [
     "dist",
+    "index.mjs",
+    "namespace.mjs",
+    "index.d.mts",
     "AOT-SUBSET.md"
   ],
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "types": "./index.d.mts",
+      "import": "./index.mjs"
     }
   },
   "scripts": {
     "prepare": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.mjs",
-    "check:style": "eslint src",
+    "check:style": "eslint src *.mjs",
     "check:architecture": "requirements-trace architecture",
     "check": "npm run build && npm run check:architecture && npm run check:style"
   },

@@ -4,104 +4,134 @@ export interface RestrictedSelector {
   readonly message: string
 }
 
+export interface CaughtErrorClassName {
+  readonly name: string
+  readonly argumentPosition: number
+}
+
+export interface SyntaxBundle {
+  readonly typeAssertion: RestrictedSelector
+  readonly fieldAssertion: RestrictedSelector
+  readonly exportedDeclarations: RestrictedSelector
+  readonly restrictedSyntax: readonly RestrictedSelector[]
+  readonly namedFailure: RestrictedSelector
+}
+
 export class StaticOop {
   private constructor() {}
 
-  public static readonly rules = {
-      'no-eval': 'error',
-      'no-constant-binary-expression': 'error',
-      'no-duplicate-case': 'error',
-      'no-fallthrough': 'error',
-      'no-unreachable': 'error',
-      'no-unreachable-loop': 'error',
-      'no-unsafe-negation': 'error',
-      'no-self-assign': 'error',
-      'no-self-compare': 'error',
-      'no-sequences': 'error',
-      'no-new-wrappers': 'error',
-      'no-promise-executor-return': 'error',
-      'array-callback-return': 'error',
-      'no-loss-of-precision': 'error',
-      'no-compare-neg-zero': 'error',
-      'unicorn/no-useless-collection-argument': 'error',
-      'unicorn/no-unnecessary-string-trim': 'error',
-      'unicorn/prefer-string-slice': 'error',
-      'unicorn/prefer-code-point': 'error',
-      'unicorn/no-hex-escape': 'error',
-      'unicorn/escape-case': 'error',
-      'unicorn/throw-new-error': 'error',
-      'unicorn/no-instanceof-array': 'error',
-    'no-template-curly-in-string': 'error',
-    'no-var': 'error',
-    'no-param-reassign': ['error', { props: true }],
-    '@typescript-eslint/prefer-readonly': 'error',
-    '@typescript-eslint/no-unused-vars': 'off',
-    'no-unsafe-finally': 'error',
-    'no-implicit-coercion': ['error', { boolean: false }],
-    '@typescript-eslint/require-array-sort-compare': 'error',
-    '@typescript-eslint/switch-exhaustiveness-check': 'error',
-    '@typescript-eslint/no-unsafe-type-assertion': 'error',
-    '@typescript-eslint/no-unsafe-assignment': 'error',
-    '@typescript-eslint/no-unsafe-argument': 'error',
-    '@typescript-eslint/no-unsafe-call': 'error',
-    '@typescript-eslint/no-unsafe-member-access': 'error',
-    '@typescript-eslint/no-unsafe-return': 'error',
-    '@typescript-eslint/ban-ts-comment': [
-      'error',
-      { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true },
+  public static readonly rules: ReadonlyMap<string, Linter.RuleEntry> = new Map<
+    string,
+    Linter.RuleEntry
+  >([
+    ['no-eval', 'error'],
+    ['eqeqeq', ['error', 'always']],
+    ['no-constant-binary-expression', 'error'],
+    ['no-duplicate-case', 'error'],
+    ['no-fallthrough', 'error'],
+    ['no-unreachable', 'error'],
+    ['no-unreachable-loop', 'error'],
+    ['no-unsafe-negation', 'error'],
+    ['no-self-assign', 'error'],
+    ['no-self-compare', 'error'],
+    ['no-sequences', 'error'],
+    ['no-new-wrappers', 'error'],
+    ['no-promise-executor-return', 'error'],
+    ['array-callback-return', 'error'],
+    ['no-loss-of-precision', 'error'],
+    ['no-compare-neg-zero', 'error'],
+    ['unicorn/no-useless-collection-argument', 'error'],
+    ['unicorn/no-unnecessary-string-trim', 'error'],
+    ['unicorn/prefer-string-slice', 'error'],
+    ['unicorn/prefer-code-point', 'error'],
+    ['unicorn/no-hex-escape', 'error'],
+    ['unicorn/escape-case', 'error'],
+    ['unicorn/throw-new-error', 'error'],
+    ['unicorn/no-instanceof-array', 'error'],
+    ['no-template-curly-in-string', 'error'],
+    ['no-var', 'error'],
+    ['no-param-reassign', ['error', { props: true }]],
+    ['@typescript-eslint/prefer-readonly', 'error'],
+    ['@typescript-eslint/no-unused-vars', 'off'],
+    ['no-unsafe-finally', 'error'],
+    ['no-implicit-coercion', ['error', { boolean: false }]],
+    ['@typescript-eslint/require-array-sort-compare', 'error'],
+    ['@typescript-eslint/switch-exhaustiveness-check', 'error'],
+    ['@typescript-eslint/no-unsafe-type-assertion', 'error'],
+    ['@typescript-eslint/no-unsafe-assignment', 'error'],
+    ['@typescript-eslint/no-unsafe-argument', 'error'],
+    ['@typescript-eslint/no-unsafe-call', 'error'],
+    ['@typescript-eslint/no-unsafe-member-access', 'error'],
+    ['@typescript-eslint/no-unsafe-return', 'error'],
+    [
+      '@typescript-eslint/ban-ts-comment',
+      ['error', { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true }],
     ],
-    '@typescript-eslint/explicit-member-accessibility': ['error', { accessibility: 'explicit' }],
-    '@typescript-eslint/explicit-function-return-type': [
-      'error',
-      { allowExpressions: false, allowTypedFunctionExpressions: false },
+    ['@typescript-eslint/explicit-member-accessibility', ['error', { accessibility: 'explicit' }]],
+    [
+      '@typescript-eslint/explicit-function-return-type',
+      ['error', { allowExpressions: false, allowTypedFunctionExpressions: false }],
     ],
-    '@typescript-eslint/typedef': [
-      'error',
-      {
-        parameter: true,
-        arrowParameter: true,
-        memberVariableDeclaration: true,
-        variableDeclaration: true,
-        variableDeclarationIgnoreFunction: true,
-        arrayDestructuring: true,
-        objectDestructuring: true,
-      },
-    ],
-    '@typescript-eslint/no-extraneous-class': ['error', { allowStaticOnly: true }],
-    '@typescript-eslint/no-invalid-void-type': ['error', { allowAsThisParameter: true }],
-    '@typescript-eslint/strict-boolean-expressions': [
-      'error',
-      {
-        allowAny: false,
-        allowString: false,
-        allowNumber: false,
-        allowNullableObject: false,
-        allowNullableBoolean: false,
-        allowNullableString: false,
-        allowNullableNumber: false,
-      },
-    ],
-    '@typescript-eslint/no-unnecessary-condition': 'error',
-    '@typescript-eslint/no-non-null-assertion': 'error',
-  } satisfies Linter.RulesRecord
-
-  public static catchRules(
-    errorClassNames: readonly { name: string; argumentPosition: number }[] = [],
-  ) {
-    return {
-      'no-empty': ['error', { allowEmptyCatch: false }],
-      'no-useless-catch': 'error',
-      'preserve-caught-error': [
+    [
+      '@typescript-eslint/typedef',
+      [
         'error',
         {
-          requireCatchParameter: true,
-          ...(errorClassNames.length ? { errorClassNames } : {}),
+          parameter: true,
+          arrowParameter: true,
+          memberVariableDeclaration: true,
+          variableDeclaration: true,
+          variableDeclarationIgnoreFunction: true,
+          arrayDestructuring: true,
+          objectDestructuring: true,
         },
       ],
-    } satisfies Linter.RulesRecord
+    ],
+    ['@typescript-eslint/no-extraneous-class', ['error', { allowStaticOnly: true }]],
+    ['@typescript-eslint/no-invalid-void-type', ['error', { allowAsThisParameter: true }]],
+    [
+      '@typescript-eslint/strict-boolean-expressions',
+      [
+        'error',
+        {
+          allowAny: false,
+          allowString: false,
+          allowNumber: false,
+          allowNullableObject: false,
+          allowNullableBoolean: false,
+          allowNullableString: false,
+          allowNullableNumber: false,
+        },
+      ],
+    ],
+    ['@typescript-eslint/no-unnecessary-condition', 'error'],
+    ['@typescript-eslint/no-non-null-assertion', 'error'],
+  ])
+
+  public static catchRules(
+    errorClassNames: readonly CaughtErrorClassName[] = [],
+  ): ReadonlyMap<string, Linter.RuleEntry> {
+    return new Map<string, Linter.RuleEntry>([
+      ['no-empty', ['error', { allowEmptyCatch: false }]],
+      ['no-useless-catch', 'error'],
+      [
+        'preserve-caught-error',
+        [
+          'error',
+          {
+            requireCatchParameter: true,
+            ...(errorClassNames.length > 0 ? { errorClassNames } : {}),
+          },
+        ],
+      ],
+    ])
   }
 
-  public static syntax(topLevelExceptions: string = '', exportExceptions: string = '', allowDefaultFunction = false) {
+  public static syntax(
+    topLevelExceptions: string = '',
+    exportExceptions: string = '',
+    allowDefaultFunction: boolean = false,
+  ): SyntaxBundle {
     const bareErrors: readonly string[] = [
       'Error',
       'AggregateError',
@@ -119,7 +149,9 @@ export class StaticOop {
       message: '直接导出 class、interface、enum 或 type 别名。',
     }
     const standaloneFunction: RestrictedSelector = {
-      selector: allowDefaultFunction ? 'FunctionDeclaration:not(ExportDefaultDeclaration > FunctionDeclaration)' : 'FunctionDeclaration',
+      selector: allowDefaultFunction
+        ? 'FunctionDeclaration:not(ExportDefaultDeclaration > FunctionDeclaration)'
+        : 'FunctionDeclaration',
       message: '函数行为放入类方法。',
     }
     const typeAssertion: RestrictedSelector = {
@@ -127,7 +159,8 @@ export class StaticOop {
       message: '禁止类型断言，请使用显式类型或控制流收窄。',
     }
     const fieldAssertion: RestrictedSelector = {
-      selector: 'PropertyDefinition[definite=true], AccessorProperty[definite=true], VariableDeclarator[definite=true]',
+      selector:
+        'PropertyDefinition[definite=true], AccessorProperty[definite=true], VariableDeclarator[definite=true]',
       message: '禁止确定赋值断言 !，请在读取前完成初始化。',
     }
     const restrictedSyntax: RestrictedSelector[] = [
@@ -168,6 +201,10 @@ export class StaticOop {
           'Program > :not(ImportDeclaration):not(ClassDeclaration):not(TSInterfaceDeclaration):not(TSEnumDeclaration):not(TSTypeAliasDeclaration):not(ExportNamedDeclaration)' +
           topLevelExceptions,
         message: '顶层只允许 import、class、interface、enum、type 别名。',
+      },
+      {
+        selector: 'Program > ExportNamedDeclaration > VariableDeclaration',
+        message: '禁止顶层变量声明，包括导出的变量。',
       },
       standaloneFunction,
     ]

@@ -1,47 +1,80 @@
+import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
 
-const definitions = '@lilysandros/checked-exceptions'
+export class TypeInformation {
+  private constructor() {}
+  private static readonly definitions: string = '@lilysandros/checked-exceptions'
 
-export function exceptionType(program: ts.Program): ts.Type | undefined {
-  const checker = program.getTypeChecker()
-  for (const file of program.getSourceFiles()) {
-    if (!file.text.includes(definitions)) continue
-    for (const statement of file.statements) {
-      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
-      const source = statement.moduleSpecifier
-      if (!source || !ts.isStringLiteral(source) || source.text !== definitions) continue
-      const module = checker.getSymbolAtLocation(source)
-      if (!module) continue
-      const root = checker.getExportsOfModule(module).find(item => item.name === 'CheckedException')
-      if (root) return checker.getDeclaredTypeOfSymbol(root)
+  public static exceptionType(program: ts.Program): Option<ts.Type> {
+    const checker: ts.TypeChecker = program.getTypeChecker()
+    for (const file of program.getSourceFiles()) {
+      if (!file.text.includes(TypeInformation.definitions)) continue
+      for (const statement of file.statements) {
+        if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+        const source: Option<ts.Expression> = Option.fromUndefined(statement.moduleSpecifier)
+        if (
+          source.isNone() ||
+          !ts.isStringLiteral(source.value) ||
+          source.value.text !== TypeInformation.definitions
+        )
+          continue
+        const module: Option<ts.Symbol> = Option.fromUndefined(
+          checker.getSymbolAtLocation(source.value),
+        )
+        if (module.isNone()) continue
+        const root: Option<ts.Symbol> = Option.fromUndefined(
+          checker
+            .getExportsOfModule(module.value)
+            .find((item: ts.Symbol): boolean => item.name === 'CheckedException'),
+        )
+        if (root.isSome()) return Option.Some(checker.getDeclaredTypeOfSymbol(root.value))
+      }
     }
+    return Option.None()
   }
-}
 
-export function isThrows(
-  node: ts.Decorator,
-  bindingOf: (identifier: ts.Identifier) => ts.Node | undefined,
-): node is ts.Decorator & { expression: ts.CallExpression } {
-  if (!ts.isMethodDeclaration(node.parent) || !ts.isCallExpression(node.expression)) return false
-  const callee = node.expression.expression
-  const named = ts.isIdentifier(callee)
-  if (!named && (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'throws')) return false
-  const local = named ? callee : callee.expression
-  if (!ts.isIdentifier(local)) return false
-  const binding = bindingOf(local)
-  if (!binding) return false
-  let clause: ts.ImportClause
-  if (named && ts.isImportSpecifier(binding) && (binding.propertyName ?? binding.name).text === 'throws' && !binding.isTypeOnly)
-    clause = binding.parent.parent
-  else if (!named && ts.isNamespaceImport(binding)) clause = binding.parent
-  else return false
-  const source = clause.parent.moduleSpecifier
-  return !clause.isTypeOnly && ts.isStringLiteral(source) && source.text === definitions
-}
+  /** @fallback An unaliased import uses its exported name. */
+  public static isThrows(
+    node: ts.Decorator,
+    bindingOf: (identifier: ts.Identifier) => ReturnType<Option<ts.Node>['toUndefined']>,
+  ): boolean {
+    if (!ts.isMethodDeclaration(node.parent) || !ts.isCallExpression(node.expression)) return false
+    const callee: ts.LeftHandSideExpression = node.expression.expression
+    const named: boolean = ts.isIdentifier(callee)
+    if (!named && (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'throws'))
+      return false
+    const local: ts.Expression = ts.isPropertyAccessExpression(callee) ? callee.expression : callee
+    if (!ts.isIdentifier(local)) return false
+    const binding: Option<ts.Node> = Option.fromUndefined(bindingOf(local))
+    if (binding.isNone()) return false
+    let clause: ts.ImportClause
+    if (
+      named &&
+      ts.isImportSpecifier(binding.value) &&
+      (binding.value.propertyName ?? binding.value.name).text === 'throws' &&
+      !binding.value.isTypeOnly
+    )
+      clause = binding.value.parent.parent
+    else if (!named && ts.isNamespaceImport(binding.value)) clause = binding.value.parent
+    else return false
+    const source: ts.Expression = clause.parent.moduleSpecifier
+    return (
+      !clause.isTypeOnly &&
+      ts.isStringLiteral(source) &&
+      source.text === TypeInformation.definitions
+    )
+  }
 
-export function isolatedChecker(file: ts.SourceFile): ts.TypeChecker {
-  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] }
-  const host = ts.createCompilerHost(options)
-  host.getSourceFile = name => name === file.fileName ? file : undefined
-  return ts.createProgram([file.fileName], options, host).getTypeChecker()
+  public static isolatedChecker(file: ts.SourceFile): ts.TypeChecker {
+    const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] }
+    const host: ts.CompilerHost = ts.createCompilerHost(options)
+    return ts
+      .createProgram([file.fileName], options, {
+        ...host,
+        getSourceFile(name: string): ReturnType<ts.CompilerHost['getSourceFile']> {
+          return name === file.fileName ? file : undefined
+        },
+      })
+      .getTypeChecker()
+  }
 }

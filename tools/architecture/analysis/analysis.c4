@@ -5,6 +5,7 @@ model {
       description '分析 TypeScript 表达式、类型、注释和静态分派。'
       metadata {
         sourcePath 'src/analysis'
+        entries ['src/analysis/DispatchPlan.ts']
         files ['src/analysis/**/*.ts']
       }
     }

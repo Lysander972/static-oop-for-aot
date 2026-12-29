@@ -1,36 +1,96 @@
+import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
 import { Expression } from './Expression.js'
 import { ArrayEdit } from './ArrayEdit.js'
 import { FlowConditions } from './FlowConditions.js'
 import { SignatureImplementations } from './SignatureImplementations.js'
 
-type Slot = CallTarget[] & {mayBeUndefined?:boolean}
-type Sequence = Slot[]
-export type Bindings = ReadonlyMap<ts.Declaration, readonly CallTarget[]>
+/** An array the analysis edits in place. */
+interface MutableList<T> extends Array<T> {}
+interface Visited extends Set<ts.Expression> {}
+/** One reachable array state: the candidate targets held by each slot. */
+interface Sequence extends MutableList<CallTarget[]> {}
+interface RemovedElements extends Map<ts.CallExpression, Sequence> {}
+export interface Bindings extends ReadonlyMap<ts.Declaration, readonly CallTarget[]> {}
 
-export interface CallTarget {
+export interface TargetDetails {
+  readonly bound: readonly ts.Expression[]
+  readonly bindingSite: ts.CallExpression
+  readonly creation: ts.CallExpression
+  readonly entryKey: Exclude<ts.LiteralType['value'], ts.PseudoBigInt>
+  readonly elementIndex: number
+  readonly test: (this: void, expression: ts.Expression) => Option<boolean>
+}
+export interface CallTarget extends Partial<TargetDetails> {
   readonly declaration: ts.FunctionLikeDeclaration
   readonly bindings: Bindings
-  readonly bound?: readonly ts.Expression[]
-  readonly bindingSite?: ts.CallExpression
-  readonly creation?: ts.CallExpression
-  readonly entryKey?: string|number
-  readonly elementIndex?: number
-  readonly test?: (expression:ts.Expression)=>boolean|undefined
+}
+
+interface SlotEditor {
+  (state: Sequence, op: ts.Expression): void
+}
+
+interface Invocation {
+  readonly body: ts.Node
+  readonly site: ts.Node
+}
+
+interface Fact {
+  readonly symbol: ts.Symbol
+  readonly positive: boolean
+}
+
+interface Guard {
+  readonly condition: ts.Expression
+  readonly truth: boolean
+}
+
+interface TraversalStep {
+  readonly target: CallTarget
+  readonly element: CallTarget
+  readonly result: Option<boolean>
+}
+
+/** Interned, so identical keys are the same object. */
+interface Identity {
+  readonly literal: Option<NonNullable<CallTarget['entryKey']>>
+}
+
+interface IdentityCache<K> extends Map<K, Identity> {}
+
+interface KeyedEntry {
+  readonly key: Identity
+  readonly value: ts.Expression
+}
+
+interface TransformEntry {
+  readonly item: Option<CallTarget>
+  readonly position: number
+}
+
+enum Flow {
+  Next,
+  Skip,
+  Stop,
 }
 
 export class CallTargets {
   public readonly signatures: SignatureImplementations
   private readonly checker: ts.TypeChecker
   public readonly conditions: FlowConditions
-  private readonly argumentsAtCall = new Map<ts.Symbol, ts.Expression>()
-  private readonly liveArrays = new Map<ts.Expression,Sequence>()
-  private readonly returnedElements = new Map<ts.CallExpression,Sequence>()
-  private readonly boundSequences = new WeakMap<readonly CallTarget[],Sequence[]>()
-  private readonly calls: {body:ts.Node; site:ts.Node}[] = []
+  private readonly argumentsAtCall: Map<ts.Symbol, ts.Expression> = new Map()
+  private readonly liveArrays: Map<ts.Expression, Sequence> = new Map()
+  private readonly returnedElements: Map<ts.CallExpression, Sequence> = new Map()
+  private readonly boundSequences: WeakMap<readonly CallTarget[], MutableList<Sequence>> =
+    new WeakMap()
+  private readonly optionalSlots: WeakSet<readonly CallTarget[]> = new WeakSet()
+  private readonly literalIdentities: Map<NonNullable<CallTarget['entryKey']>, Identity> = new Map()
+  private readonly symbolIdentities: Map<ts.Symbol, Identity> = new Map()
+  private readonly expressionIdentities: Map<ts.Expression, Identity> = new Map()
+  private readonly calls: Invocation[] = []
 
-  public atInvocation<T>(body:ts.Node,site:ts.Node,read:()=>T):T {
-    this.calls.push({body,site})
+  public atInvocation<T>(body: ts.Node, site: ts.Node, read: () => T): T {
+    this.calls.push({ body, site })
     try {
       return read()
     } finally {
@@ -38,12 +98,17 @@ export class CallTargets {
     }
   }
 
-  private readSite(start:ts.Expression,use:ts.Node):ts.Node {
-    let point=use
-    for (const {body,site} of this.calls.slice().reverse()) {
-      if (point.getSourceFile()===body.getSourceFile() && body.pos<=point.pos && point.end<=body.end &&
-          start.getSourceFile()===site.getSourceFile() && (start.pos<body.pos || start.end>body.end))
-        point=site
+  private readSite(start: ts.Expression, use: ts.Node): ts.Node {
+    let point: ts.Node = use
+    for (const { body, site } of this.calls.slice().reverse()) {
+      if (
+        point.getSourceFile() === body.getSourceFile() &&
+        body.pos <= point.pos &&
+        point.end <= body.end &&
+        start.getSourceFile() === site.getSourceFile() &&
+        (start.pos < body.pos || start.end > body.end)
+      )
+        point = site
     }
     return point
   }
@@ -54,296 +119,571 @@ export class CallTargets {
     this.signatures = new SignatureImplementations(program)
   }
 
-  public functionMember(call: ts.CallExpression): ts.PropertyAccessExpression | undefined {
-    const access = call.expression
-    if (!ts.isPropertyAccessExpression(access) || !['call', 'apply', 'bind'].includes(access.name.text)) return
-    const declaration = this.checker.getResolvedSignature(call)?.declaration
-    if (declaration && this.program.isSourceFileDefaultLibrary(declaration.getSourceFile()) &&
-        this.checker.getTypeAtLocation(access.expression).getNonNullableType().getCallSignatures().length) return access
+  private numberOf(expression: ts.Expression): Option<number> {
+    return Option.fromUndefined(Expression.number(expression, this.checker))
   }
 
-  public implementation(node: ts.Node): ts.FunctionLikeDeclaration | undefined {
+  private declarationOf(node: ts.Node): Option<ts.Declaration> {
+    return Option.fromUndefined(this.checker.getSymbolAtLocation(node)?.valueDeclaration)
+  }
+
+  private truthOf(expression: ts.Expression): Option<boolean> {
+    return Option.fromUndefined(this.conditions.evaluate(expression))
+  }
+
+  private factOf(expression: ts.Expression): Option<Fact> {
+    return Option.fromUndefined(this.conditions.test(expression))
+  }
+
+  private isCallable(type: ts.Type): boolean {
+    return type.getNonNullableType().getCallSignatures().length > 0
+  }
+
+  private holdsCallables(type: ts.Type): boolean {
+    return Option.fromUndefined(type.getNumberIndexType())
+      .map((element: ts.Type): boolean => this.isCallable(element))
+      .getOr(false)
+  }
+
+  private isLibraryDeclaration(declaration: ts.Declaration): boolean {
+    return this.program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+  }
+
+  private declaredBody(node: ts.Node): Option<ts.ConciseBody> {
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return Option.Some(node.body)
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    )
+      return Option.fromUndefined(node.body)
+    return Option.None()
+  }
+
+  private valueParameters(
+    declaration: ts.FunctionLikeDeclaration,
+  ): readonly ts.ParameterDeclaration[] {
+    return declaration.parameters.filter(
+      (parameter: ts.ParameterDeclaration): boolean =>
+        !ts.isIdentifier(parameter.name) || parameter.name.text !== 'this',
+    )
+  }
+
+  private bodyStatements(statement: ts.Statement): readonly ts.Statement[] {
+    return ts.isBlock(statement) ? statement.statements : [statement]
+  }
+
+  private incremented(expression: ts.Expression): Option<ts.Expression> {
+    return (ts.isPostfixUnaryExpression(expression) || ts.isPrefixUnaryExpression(expression)) &&
+      expression.operator === ts.SyntaxKind.PlusPlusToken
+      ? Option.Some(expression.operand)
+      : Option.None()
+  }
+
+  public functionMember(
+    call: ts.CallExpression,
+  ): ReturnType<Option<ts.PropertyAccessExpression>['toUndefined']> {
+    const access: ts.LeftHandSideExpression = call.expression
+    if (
+      !ts.isPropertyAccessExpression(access) ||
+      !['call', 'apply', 'bind'].includes(access.name.text)
+    )
+      return
+    const declaration: Option<ts.Node> = Option.fromUndefined(
+      this.checker.getResolvedSignature(call)?.declaration,
+    )
+    if (
+      declaration.isSome() &&
+      this.program.isSourceFileDefaultLibrary(declaration.value.getSourceFile()) &&
+      this.isCallable(this.checker.getTypeAtLocation(access.expression))
+    )
+      return access
+  }
+
+  /** @fallback A named declaration without symbol declarations has no overload implementation. */
+  public implementation(
+    node: ts.Node,
+  ): ReturnType<Option<ts.FunctionLikeDeclaration>['toUndefined']> {
     if (ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) {
-      if (node.body) return node
-      if (node.name) {
-        for (const item of this.checker.getSymbolAtLocation(node.name)?.declarations ?? [])
-          if ((ts.isMethodDeclaration(item) || ts.isFunctionDeclaration(item)) && item.body)
+      if (this.declaredBody(node).isSome()) return node
+      const name: Option<ts.Node> = Option.fromUndefined(node.name)
+      if (name.isSome()) {
+        for (const item of this.checker.getSymbolAtLocation(name.value)?.declarations ?? [])
+          if (
+            (ts.isMethodDeclaration(item) || ts.isFunctionDeclaration(item)) &&
+            this.declaredBody(item).isSome()
+          )
             return item
       }
     }
     if (ts.isConstructorDeclaration(node))
-      return node.parent.members.filter(ts.isConstructorDeclaration).find(item => item.body)
-    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) ||
-        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) return node
+      return node.parent.members
+        .filter(ts.isConstructorDeclaration)
+        .find((item: ts.ConstructorDeclaration): boolean => this.declaredBody(item).isSome())
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    )
+      return node
   }
 
+  private implementationOf(node: ts.Node): Option<ts.FunctionLikeDeclaration> {
+    return Option.fromUndefined(this.implementation(node))
+  }
+
+  private propertyInput(property: ts.Node): Option<ts.Expression> {
+    if (ts.isJsxAttribute(property)) {
+      const initializer: Option<ts.Node> = Option.fromUndefined(property.initializer)
+      if (initializer.isSome() && ts.isJsxExpression(initializer.value))
+        return Option.fromUndefined(initializer.value.expression)
+    }
+    return ts.isPropertyAssignment(property) ? Option.Some(property.initializer) : Option.None()
+  }
+
+  /** @fallback A destructuring element without a property name reads the field named like its binding. */
   public bind(
     target: CallTarget,
     args: readonly ts.Expression[],
     caller: Bindings,
-    seen = new Set<ts.Expression>(),
+    seen: Visited = new Set<ts.Expression>(),
   ): Bindings {
-    const bindings = new Map(target.bindings)
-    for (const [index, parameter] of target.declaration.parameters.filter(item =>
-      !ts.isIdentifier(item.name) || item.name.text !== 'this').entries()) {
-      const supplied=args[index]
-      const defaults=parameter.initializer && this.mayBeUndefined(supplied,caller,seen)
-      const argument = supplied ?? parameter.initializer
-      const argumentType=argument && this.checker.getTypeAtLocation(argument)
-      if (parameter.dotDotDotToken || ts.isArrayBindingPattern(parameter.name) ||
-          argumentType?.getNumberIndexType()?.getNonNullableType().getCallSignatures().length) {
-        const paths = parameter.dotDotDotToken ? this.sequenceItems(args.slice(index),caller,seen) :
-          argument ? this.sequences(argument,supplied?caller:bindings,new Set(seen)) : [[]]
-        bindings.set(parameter,this.sequenceBinding(paths))
+    const bindings: Map<ts.Declaration, readonly CallTarget[]> = new Map(target.bindings)
+    for (const [index, parameter] of this.valueParameters(target.declaration).entries()) {
+      const supplied: Option<ts.Expression> = Option.fromUndefined(args[index])
+      const initializer: Option<ts.Expression> = Option.fromUndefined(parameter.initializer)
+      const defaults: boolean =
+        initializer.isSome() && this.mayBeUndefined(args[index], caller, seen)
+      const argument: Option<ts.Expression> = supplied.isSome() ? supplied : initializer
+      const argumentType: Option<ts.Type> = argument.map(
+        (value: ts.Expression): ts.Type => this.checker.getTypeAtLocation(value),
+      )
+      const rest: boolean = Option.fromUndefined(parameter.dotDotDotToken).isSome()
+      if (
+        rest ||
+        ts.isArrayBindingPattern(parameter.name) ||
+        argumentType.map((type: ts.Type): boolean => this.holdsCallables(type)).getOr(false)
+      ) {
+        const paths: MutableList<Sequence> = rest
+          ? this.sequenceItems(args.slice(index), caller, seen)
+          : argument.isSome()
+            ? this.sequences(argument.value, supplied.isSome() ? caller : bindings, new Set(seen))
+            : [[]]
+        bindings.set(parameter, this.sequenceBinding(paths))
         if (ts.isArrayBindingPattern(parameter.name))
-          for (const [position,element] of parameter.name.elements.entries())
+          for (const [position, element] of parameter.name.elements.entries())
             if (ts.isBindingElement(element))
-              bindings.set(element,this.destructure(paths,element,position,bindings,seen))
+              bindings.set(element, this.destructure(paths, element, position, bindings, seen))
         continue
       }
-      if (!argument) continue
-      const scope = args[index] ? caller : bindings
-      const value = this.signatures.value(argument)
+      if (argument.isNone()) continue
+      const scope: Bindings = supplied.isSome() ? caller : bindings
+      const value: ts.Expression = this.signatures.value(argument.value)
       if (ts.isObjectLiteralExpression(value) || ts.isJsxAttributes(value)) {
-        const type = this.checker.getTypeAtLocation(parameter)
+        const type: ts.Type = this.checker.getTypeAtLocation(parameter)
         for (const property of value.properties) {
-          if (!property.name || !ts.isIdentifier(property.name)) continue
-          const name = property.name.text
-          const field = type.getProperty(name)?.valueDeclaration
-          if (!field) continue
-          const input = ts.isJsxAttribute(property) && property.initializer && ts.isJsxExpression(property.initializer)
-            ? property.initializer.expression : ts.isPropertyAssignment(property) ? property.initializer : undefined
-          const targets = ts.isMethodDeclaration(property) ? [{declaration: property, bindings: scope}] :
-            ts.isShorthandPropertyAssignment(property) ? this.shorthand(property, scope, seen) :
-            input && this.checker.getTypeAtLocation(input).getNonNullableType().getCallSignatures().length
-              ? this.resolve(input, scope, new Set(seen)) : []
-          if (!targets.length) continue
-          bindings.set(field, targets)
+          const label: Option<ts.Node> = Option.fromUndefined(property.name)
+          if (label.isNone() || !ts.isIdentifier(label.value)) continue
+          const name: string = label.value.text
+          const field: Option<ts.Declaration> = Option.fromUndefined(
+            type.getProperty(name)?.valueDeclaration,
+          )
+          if (field.isNone()) continue
+          const input: Option<ts.Expression> = this.propertyInput(property)
+          let targets: readonly CallTarget[] = []
+          if (ts.isMethodDeclaration(property))
+            targets = [{ declaration: property, bindings: scope }]
+          else if (ts.isShorthandPropertyAssignment(property))
+            targets = this.shorthand(property, scope, seen)
+          else if (input.isSome() && this.isCallable(this.checker.getTypeAtLocation(input.value)))
+            targets = this.resolve(input.value, scope, new Set(seen))
+          if (targets.length === 0) continue
+          bindings.set(field.value, targets)
           if (ts.isObjectBindingPattern(parameter.name))
             for (const element of parameter.name.elements)
               if ((element.propertyName ?? element.name).getText() === name) {
-                const fallback=element.initializer && this.usesDefault(element,bindings,value)
-                  ? this.resolve(element.initializer,bindings,new Set(seen)) : []
-                bindings.set(element,[...targets,...fallback])
+                const initial: Option<ts.Expression> = Option.fromUndefined(element.initializer)
+                const fallback: readonly CallTarget[] =
+                  initial.isSome() && this.usesDefault(element, bindings, value)
+                    ? this.resolve(initial.value, bindings, new Set(seen))
+                    : []
+                bindings.set(element, [...targets, ...fallback])
               }
         }
       }
-      if (!this.checker.getTypeAtLocation(parameter).getNonNullableType().getCallSignatures().length &&
-          !argumentType?.getNonNullableType().getCallSignatures().length) continue
-      const values = [...this.resolve(argument, scope, new Set(seen))]
-      if (supplied && defaults && parameter.initializer)
-        values.push(...this.resolve(parameter.initializer,bindings,new Set(seen)))
-      if (values.length) bindings.set(parameter, values)
+      if (
+        !this.isCallable(this.checker.getTypeAtLocation(parameter)) &&
+        !argumentType.map((type: ts.Type): boolean => this.isCallable(type)).getOr(false)
+      )
+        continue
+      const values: CallTarget[] = [...this.resolve(argument.value, scope, new Set(seen))]
+      if (supplied.isSome() && defaults && initializer.isSome())
+        values.push(...this.resolve(initializer.value, bindings, new Set(seen)))
+      if (values.length > 0) bindings.set(parameter, values)
     }
     return bindings
   }
 
-  private sequenceBinding(paths:Sequence[]):CallTarget[] {
-    const elements=paths.flatMap(state=>this.indexed(state))
-    this.boundSequences.set(elements,paths)
+  private sequenceBinding(paths: MutableList<Sequence>): CallTarget[] {
+    const elements: CallTarget[] = paths.flatMap((state: Sequence): CallTarget[] =>
+      this.indexed(state),
+    )
+    this.boundSequences.set(elements, paths)
     return elements
   }
 
-  private slot(item:ts.Expression,bindings:Bindings,seen:Set<ts.Expression>):Slot {
-    const group:Slot=[...this.resolve(item,bindings,new Set(seen))]
-    if (this.mayBeUndefined(item,bindings,seen)) group.mayBeUndefined=true
+  private slot(item: ts.Expression, bindings: Bindings, seen: Visited): CallTarget[] {
+    const group: CallTarget[] = [...this.resolve(item, bindings, new Set(seen))]
+    if (this.mayBeUndefined(item, bindings, seen)) this.optionalSlots.add(group)
     return group
   }
 
-  public mayBeUndefined(item:ts.Expression|undefined,bindings:Bindings,seen=new Set<ts.Expression>()):boolean {
-    if (!item) return true
-    if (!this.conditions.mayBeUndefined(item)) return false
-    const input=this.conditions.select(item)
+  /** A hole, or an element that may itself be undefined. */
+  private absent(state: readonly CallTarget[][], index: number): boolean {
+    const slot: Option<CallTarget[]> = Option.fromUndefined(state[index])
+    return slot.isNone() || this.optionalSlots.has(slot.value)
+  }
+
+  private removedPaths(
+    call: ts.CallExpression,
+    access: ts.PropertyAccessExpression,
+    bindings: Bindings,
+    seen: Visited,
+  ): MutableList<Sequence> {
+    const stored: Option<Sequence> = Option.fromUndefined(this.returnedElements.get(call))
+    return stored.isSome()
+      ? [stored.value]
+      : this.arrayResult(call, access, bindings, new Set(seen))
+  }
+
+  public mayBeUndefined(
+    item: ts.VariableDeclaration['initializer'],
+    bindings: Bindings,
+    seen: Visited = new Set<ts.Expression>(),
+  ): boolean {
+    const argument: Option<ts.Expression> = Option.fromUndefined(item)
+    if (argument.isNone()) return true
+    if (!this.conditions.mayBeUndefined(argument.value)) return false
+    const input: ts.Expression = this.conditions.select(argument.value)
     if (ts.isElementAccessExpression(input)) {
-      const index=Expression.number(input.argumentExpression,this.checker)
-      if (index!==undefined) return this.sequences(input.expression,bindings,new Set(seen))
-        .some(state=>!state[index] || state[index].mayBeUndefined===true)
+      const index: Option<number> = this.numberOf(input.argumentExpression)
+      if (index.isSome())
+        return this.sequences(input.expression, bindings, new Set(seen)).some(
+          (state: Sequence): boolean => this.absent(state, index.value),
+        )
     }
-    if (ts.isCallExpression(input) && ts.isPropertyAccessExpression(input.expression) &&
-        ['pop','shift','at'].includes(input.expression.name.text) && this.arrayMethod(input)) {
-      if (input.expression.name.text==='at' && input.arguments[0] &&
-          Expression.number(input.arguments[0],this.checker)===undefined) return true
-      const stored=this.returnedElements.get(input)
-      const paths=stored?[stored]:this.arrayResult(input,input.expression,bindings,new Set(seen))
-      return paths.some(state=>!state[0] || state[0].mayBeUndefined===true)
+    if (
+      ts.isCallExpression(input) &&
+      ts.isPropertyAccessExpression(input.expression) &&
+      ['pop', 'shift', 'at'].includes(input.expression.name.text) &&
+      this.arrayMethod(input)
+    ) {
+      const position: Option<ts.Expression> = Option.fromUndefined(input.arguments[0])
+      if (
+        input.expression.name.text === 'at' &&
+        position.isSome() &&
+        this.numberOf(position.value).isNone()
+      )
+        return true
+      return this.removedPaths(input, input.expression, bindings, seen).some(
+        (state: Sequence): boolean => this.absent(state, 0),
+      )
     }
     return true
   }
 
-  private destructure(paths:Sequence[],element:ts.BindingElement,position:number,bindings:Bindings,
-    seen:Set<ts.Expression>):readonly CallTarget[] {
-    if (element.dotDotDotToken) return this.sequenceBinding(paths.map(state=>state.slice(position)))
-    return paths.flatMap(state=>{
-      const slot=state[position]
-      if (element.initializer && (!slot || slot.mayBeUndefined))
-        return [...(slot ?? []),...this.resolve(element.initializer,bindings,new Set(seen))]
-      return slot ?? []
+  private destructure(
+    paths: MutableList<Sequence>,
+    element: ts.BindingElement,
+    position: number,
+    bindings: Bindings,
+    seen: Visited,
+  ): readonly CallTarget[] {
+    if (Option.fromUndefined(element.dotDotDotToken).isSome())
+      return this.sequenceBinding(paths.map((state: Sequence): Sequence => state.slice(position)))
+    return paths.flatMap((state: Sequence): readonly CallTarget[] => {
+      const slot: Option<CallTarget[]> = Option.fromUndefined(state[position])
+      const targets: readonly CallTarget[] = slot.getOr([])
+      const initializer: Option<ts.Expression> = Option.fromUndefined(element.initializer)
+      if (initializer.isSome() && this.absent(state, position))
+        return [...targets, ...this.resolve(initializer.value, bindings, new Set(seen))]
+      return targets
     })
   }
 
-  public usesDefault(element:ts.BindingElement,bindings:Bindings,argument?:ts.Expression):boolean {
-    const pattern=element.parent
-    const owner=pattern.parent
-    const source=ts.isVariableDeclaration(owner)?owner.initializer:argument
+  /** @fallback A shorthand binding element reads the property named like its binding. */
+  public usesDefault(
+    element: ts.BindingElement,
+    bindings: Bindings,
+    argument: ts.VariableDeclaration['initializer'] = undefined,
+  ): boolean {
+    const pattern: ts.BindingPattern = element.parent
+    const owner: ts.Node = pattern.parent
+    const source: Option<ts.Expression> = Option.fromUndefined(
+      ts.isVariableDeclaration(owner) ? owner.initializer : argument,
+    )
     if (ts.isObjectBindingPattern(pattern)) {
-      const key=element.propertyName ?? element.name
-      if (!source || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key))) return true
-      const receiver=this.conditions.select(source)
-      const field=this.checker.getTypeAtLocation(receiver).getProperty(key.text)
-      if (!field) return true
-      const property=field.valueDeclaration
-      if (property && ts.isPropertyAssignment(property))
-        return this.conditions.mayBeUndefined(property.initializer)
-      const type=this.checker.getTypeOfSymbolAtLocation(field,receiver)
-      return (type.isUnion()?type.types:[type]).some(part=>(part.flags & ts.TypeFlags.Undefined)!==0)
+      const key: ts.Node = element.propertyName ?? element.name
+      if (source.isNone() || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key))) return true
+      const receiver: ts.Expression = this.conditions.select(source.value)
+      const field: Option<ts.Symbol> = Option.fromUndefined(
+        this.checker.getTypeAtLocation(receiver).getProperty(key.text),
+      )
+      if (field.isNone()) return true
+      const property: Option<ts.Declaration> = Option.fromUndefined(field.value.valueDeclaration)
+      if (property.isSome() && ts.isPropertyAssignment(property.value))
+        return this.conditions.mayBeUndefined(property.value.initializer)
+      const type: ts.Type = this.checker.getTypeOfSymbolAtLocation(field.value, receiver)
+      return (type.isUnion() ? type.types : [type]).some(
+        (part: ts.Type): boolean => (part.flags & ts.TypeFlags.Undefined) !== 0,
+      )
     }
-    const index=pattern.elements.indexOf(element)
-    const missing=(state:Sequence)=>!state[index] || state[index].mayBeUndefined===true
+    const index: number = pattern.elements.indexOf(element)
+    const missing = (state: Sequence): boolean => this.absent(state, index)
     if (ts.isParameter(owner)) {
-      const bound=bindings.get(owner)
-      const paths=bound && this.boundSequences.get(bound)
-      return !paths || paths.some(missing)
+      const paths: Option<MutableList<Sequence>> = Option.fromUndefined(
+        bindings.get(owner),
+      ).flatMap(
+        (bound: readonly CallTarget[]): Option<MutableList<Sequence>> =>
+          Option.fromUndefined(this.boundSequences.get(bound)),
+      )
+      return paths.isNone() || paths.value.some(missing)
     }
-    return !source || this.sequences(source,bindings,new Set()).some(missing)
+    return source.isNone() || this.sequences(source.value, bindings, new Set()).some(missing)
   }
 
   private elements(
     expression: ts.Expression,
     bindings: Bindings,
-    seen: Set<ts.Expression>,
+    seen: Visited,
   ): readonly CallTarget[] {
-    return this.sequences(expression,bindings,seen).flatMap(state=>this.indexed(state))
+    return this.sequences(expression, bindings, seen).flatMap((state: Sequence): CallTarget[] =>
+      this.indexed(state),
+    )
   }
 
-  private indexed(state:Sequence):CallTarget[] {
-    return state.flatMap((group,elementIndex)=>group.map(target=>({...target,elementIndex})))
+  private indexed(state: Sequence): CallTarget[] {
+    return state.flatMap((group: readonly CallTarget[], elementIndex: number): CallTarget[] =>
+      group.map((target: CallTarget): CallTarget => ({ ...target, elementIndex })),
+    )
   }
 
-  private sequences(expression:ts.Expression, bindings:Bindings, seen:Set<ts.Expression>):Sequence[] {
-    const current=this.arrayIdentity(expression)
-    const active=this.liveArrays.get(current) ??
-      (ts.isCallExpression(current)?this.returnedElements.get(current):undefined)
-    if (active) return [active]
+  /** Explore a stable decision both ways. */
+  private bothWays<T>(symbol: ts.Symbol, read: () => readonly T[]): MutableList<T> {
+    return [false, true].flatMap((flag: boolean): readonly T[] =>
+      this.conditions.assuming(symbol, flag, read),
+    )
+  }
+
+  /** @fallback Without a live snapshot, a removing call may still have recorded its removed elements. */
+  private sequences(
+    expression: ts.Expression,
+    bindings: Bindings,
+    seen: Visited,
+  ): MutableList<Sequence> {
+    const current: ts.Expression = this.arrayIdentity(expression)
+    const active: Option<Sequence> = Option.fromUndefined(
+      this.liveArrays.get(current) ??
+        (ts.isCallExpression(current) ? this.returnedElements.get(current) : undefined),
+    )
+    if (active.isSome()) return [active.value]
     // Apply the guard at the read before selecting a conditional initializer.
-    for (let child: ts.Node = expression; child.parent && !ts.isFunctionLike(child.parent); child = child.parent) {
-      const parent = child.parent
+    for (
+      let child: ts.Node = expression;
+      !ts.isSourceFile(child) && !ts.isFunctionLike(child.parent);
+      child = child.parent
+    ) {
+      const parent: ts.Node = child.parent
       if (!ts.isIfStatement(parent) || parent.expression === child) continue
-      const fact = this.conditions.test(parent.expression)
-      if (!fact) continue
-      const branch = parent.thenStatement === child
-      const known = this.conditions.evaluate(parent.expression)
-      if (known === undefined)
-        return this.conditions.assuming(fact.symbol, fact.positive === branch, () =>
-          this.sequences(expression,bindings,seen))
-      if (known !== branch) return []
+      const fact: Option<Fact> = this.factOf(parent.expression)
+      if (fact.isNone()) continue
+      const branch: boolean = parent.thenStatement === child
+      const known: Option<boolean> = this.truthOf(parent.expression)
+      if (known.isNone())
+        return this.conditions.assuming(
+          fact.value.symbol,
+          fact.value.positive === branch,
+          (): MutableList<Sequence> => this.sequences(expression, bindings, seen),
+        )
+      if (known.value !== branch) return []
     }
-    const initializer = this.signatures.value(expression)
-    if (ts.isConditionalExpression(initializer) && this.conditions.evaluate(initializer.condition)===undefined) {
-      const choice=this.conditions.test(initializer.condition)
-      if (choice) return [false,true].flatMap(flag=>this.conditions.assuming(choice.symbol,flag,()=>
-        this.sequences(expression,bindings,new Set(seen))))
+    const initializer: ts.Expression = this.signatures.value(expression)
+    if (ts.isConditionalExpression(initializer) && this.truthOf(initializer.condition).isNone()) {
+      const choice: Option<Fact> = this.factOf(initializer.condition)
+      if (choice.isSome())
+        return this.bothWays(
+          choice.value.symbol,
+          (): MutableList<Sequence> => this.sequences(expression, bindings, new Set(seen)),
+        )
     }
-    const list = this.arrayIdentity(expression)
-    const guard=this.conditions.collectionGuard(list,expression,input=>this.arrayIdentity(input))
-    if (guard) return [false,true].flatMap(flag=>this.conditions.assuming(guard,flag,()=>
-      this.sequences(expression,bindings,new Set(seen))))
+    const list: ts.Expression = this.arrayIdentity(expression)
+    const guard: Option<ts.Symbol> = Option.fromUndefined(
+      this.conditions.collectionGuard(
+        list,
+        expression,
+        (input: ts.Expression): ts.Expression => this.arrayIdentity(input),
+      ),
+    )
+    if (guard.isSome())
+      return this.bothWays(
+        guard.value,
+        (): MutableList<Sequence> => this.sequences(expression, bindings, new Set(seen)),
+      )
     if (seen.has(list)) return []
-    if (ts.isNewExpression(list)) return [this.slots(this.keyed(list,expression,bindings,seen) ?? [])]
-    const items = this.collectionSource(list,bindings,seen)
-    const owner=ts.isConditionalExpression(initializer) && initializer!==list &&
-      !ts.isVariableDeclaration(list.parent) ? initializer : list
-    const block=ArrayEdit.block(owner)
-    if (!block) return items
-    const update = this.editor(list,bindings,seen)
-    const removed=new WeakMap<Sequence,Map<ts.CallExpression,Sequence>>()
+    if (ts.isNewExpression(list))
+      return [this.slots(this.keyed(list, expression, bindings, seen, Option.None()).getOr([]))]
+    const items: MutableList<Sequence> = this.collectionSource(list, bindings, seen)
+    const owner: ts.Expression =
+      ts.isConditionalExpression(initializer) &&
+      initializer !== list &&
+      !ts.isVariableDeclaration(list.parent)
+        ? initializer
+        : list
+    const block: Option<ts.BlockLike> = Option.fromUndefined(ArrayEdit.block(owner))
+    if (block.isNone()) return items
+    const update: SlotEditor = this.editor(list, bindings, seen)
+    const removed: WeakMap<Sequence, RemovedElements> = new WeakMap()
     // Reverse and tail edits depend on the length of each incoming path.
-    const states = this.replay(block, owner, this.readSite(owner,expression), items, (paths,op) => {
-      const changed = paths.map(path => {
-        const state = path.slice()
-        const results=new Map(removed.get(path))
-        if (ts.isCallExpression(op) && ts.isPropertyAccessExpression(op.expression) &&
-            this.arrayIdentity(op.expression.expression)===list && op.arguments[0] &&
-            ['forEach','map','some','every','filter','find','findIndex','findLast','findLastIndex'].includes(op.expression.name.text)) {
-          this.traverse(op.expression.name.text,op.arguments[0],bindings,
-            state.flatMap((group,i)=>group.map(item=>({...item,elementIndex:i}))),op.expression.expression,state)
-        } else if (ts.isCallExpression(op) && ts.isPropertyAccessExpression(op.expression) &&
-            this.arrayIdentity(op.expression.expression)===list) {
-          const edit=ArrayEdit.read(op,state.length,this.checker)
-          if (edit) results.set(op,state.slice(edit.start,edit.start+edit.removed))
-          const old=this.liveArrays.get(list)
-          this.liveArrays.set(list,state)
-          for (const [call,items] of results) this.returnedElements.set(call,items)
-          try {
-            update(state,op)
-          } finally {
-            for (const call of results.keys()) this.returnedElements.delete(call)
-            if (old) this.liveArrays.set(list,old)
-            else this.liveArrays.delete(list)
-          }
-        } else update(state,op)
-        if (results.size) removed.set(state,results)
-        return state
-      })
-      paths.splice(0,paths.length,...changed)
-    }, (left,right) => {
-      // Equal lengths do not imply the same visit order or filter result.
-      const paths=left.slice()
-      for (const state of right)
-        if (!paths.some(other=>other.length===state.length && state.every((slot,i)=>slot===other[i])))
-          paths.push(state)
-      return paths
-    },(paths,loop)=>{
-      if (this.arrayIdentity(loop.expression)!==list) return false
-      const changed=paths.map(path=>{
-        const state=path.slice()
-        this.visitLoop(loop,list,state,update)
-        return state
-      })
-      paths.splice(0,paths.length,...changed)
-      return true
-    },(paths,loop,count)=>{
-      return this.transferLoop(paths,list,loop,count,bindings)
-    })
-    return states
+    return this.replay(
+      block.value,
+      owner,
+      this.readSite(owner, expression),
+      items,
+      (paths: MutableList<Sequence>, op: ts.Expression): void => {
+        const changed: Sequence[] = paths.map((path: Sequence): Sequence => {
+          const state: Sequence = path.slice()
+          const results: RemovedElements = new Map(removed.get(path))
+          if (
+            ts.isCallExpression(op) &&
+            ts.isPropertyAccessExpression(op.expression) &&
+            this.arrayIdentity(op.expression.expression) === list
+          ) {
+            const callback: Option<ts.Expression> = Option.fromUndefined(op.arguments[0])
+            if (
+              callback.isSome() &&
+              [
+                'forEach',
+                'map',
+                'some',
+                'every',
+                'filter',
+                'find',
+                'findIndex',
+                'findLast',
+                'findLastIndex',
+              ].includes(op.expression.name.text)
+            ) {
+              this.traverse(
+                op.expression.name.text,
+                callback.value,
+                bindings,
+                this.indexed(state),
+                op.expression.expression,
+                Option.Some(state),
+              )
+            } else {
+              const edit: Option<ArrayEdit> = Option.fromUndefined(
+                ArrayEdit.read(op, state.length, this.checker),
+              )
+              if (edit.isSome()) results.set(op, this.cut(state, edit.value))
+              const old: Option<Sequence> = Option.fromUndefined(this.liveArrays.get(list))
+              this.liveArrays.set(list, state)
+              for (const [call, cut] of results) this.returnedElements.set(call, cut)
+              try {
+                update(state, op)
+              } finally {
+                for (const call of results.keys()) this.returnedElements.delete(call)
+                if (old.isSome()) this.liveArrays.set(list, old.value)
+                else this.liveArrays.delete(list)
+              }
+            }
+          } else update(state, op)
+          if (results.size > 0) removed.set(state, results)
+          return state
+        })
+        paths.splice(0, paths.length, ...changed)
+      },
+      (left: readonly Sequence[], right: readonly Sequence[]): MutableList<Sequence> => {
+        // Equal lengths do not imply the same visit order or filter result.
+        const paths: Sequence[] = left.slice()
+        for (const state of right)
+          if (
+            !paths.some(
+              (other: Sequence): boolean =>
+                other.length === state.length &&
+                state.every((slot: readonly CallTarget[], i: number): boolean => slot === other[i]),
+            )
+          )
+            paths.push(state)
+        return paths
+      },
+      Option.Some((paths: MutableList<Sequence>, loop: ts.ForOfStatement): boolean => {
+        if (this.arrayIdentity(loop.expression) !== list) return false
+        const changed: Sequence[] = paths.map((path: Sequence): Sequence => {
+          const state: Sequence = path.slice()
+          this.visitLoop(loop, list, state, update, Option.None(), new Map())
+          return state
+        })
+        paths.splice(0, paths.length, ...changed)
+        return true
+      }),
+      Option.Some((paths: MutableList<Sequence>, loop: ts.ForStatement, count: number): boolean =>
+        this.transferLoop(paths, list, loop, count, bindings),
+      ),
+    )
   }
 
-  private transferLoop(paths:CallTarget[][][],list:ts.Expression,loop:ts.ForStatement,
-    count:number,bindings:Bindings):boolean {
-    const arrays=new Map<ts.Expression,ts.Expression>()
-    const calls:ts.CallExpression[]=[]
-    const inspect=(node:ts.Node):void=>{
+  private cut(state: readonly CallTarget[][], edit: ArrayEdit): Sequence {
+    return state.slice(edit.start, edit.start + edit.removed)
+  }
+
+  private transferLoop(
+    paths: readonly Sequence[],
+    list: ts.Expression,
+    loop: ts.ForStatement,
+    count: number,
+    bindings: Bindings,
+  ): boolean {
+    const arrays: Map<ts.Expression, ts.Expression> = new Map()
+    const calls: ts.CallExpression[] = []
+    const inspect = (node: ts.Node): void => {
       if (ts.isFunctionLike(node)) return
-      ts.forEachChild(node,inspect)
+      ts.forEachChild(node, inspect)
       if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return
-      const receiver=node.expression.expression
-      const origin=this.arrayIdentity(receiver)
-      if (origin.pos>=loop.pos || !this.arrayMethod(node)) return
+      const receiver: ts.Expression = node.expression.expression
+      const origin: ts.Expression = this.arrayIdentity(receiver)
+      if (origin.pos >= loop.pos || !this.arrayMethod(node)) return
       // The first read precedes all mutations of this receiver in the loop body.
-      if (!arrays.has(origin)) arrays.set(origin,receiver)
+      if (!arrays.has(origin)) arrays.set(origin, receiver)
       calls.push(node)
     }
-    const statements=ts.isBlock(loop.statement)?loop.statement.statements:[loop.statement]
-    if (!statements.every(ts.isExpressionStatement)) return false
+    if (!this.bodyStatements(loop.statement).every(ts.isExpressionStatement)) return false
     inspect(loop.statement)
-    if (!arrays.has(list) || arrays.size<2) return false
-    const initial=new Map<ts.Expression,CallTarget[][]>()
-    for (const [array,receiver] of arrays) {
-      if (array===list) continue
-      initial.set(array,this.slots(this.elements(receiver,bindings,new Set())))
+    if (!arrays.has(list) || arrays.size < 2) return false
+    const initial: Map<ts.Expression, Sequence> = new Map()
+    for (const [array, receiver] of arrays) {
+      if (array === list) continue
+      initial.set(array, this.slots(this.elements(receiver, bindings, new Set())))
     }
     for (const path of paths) {
-      for (const [array,state] of initial) this.liveArrays.set(array,state.slice())
-      this.liveArrays.set(list,path)
+      for (const [array, state] of initial) this.liveArrays.set(array, state.slice())
+      this.liveArrays.set(list, path)
       try {
-        for (let i=0;i<count;i++) {
+        for (let i: number = 0; i < count; i++) {
           for (const call of calls) {
             if (!ts.isPropertyAccessExpression(call.expression)) continue
-            const array=this.arrayIdentity(call.expression.expression)
-            const state=this.liveArrays.get(array)
-            if (!state) continue
-            const change=ArrayEdit.read(call,state.length,this.checker)
-            if (change) this.returnedElements.set(call,state.slice(change.start,change.start+change.removed))
-            this.editor(array,bindings,new Set())(state,call)
+            const array: ts.Expression = this.arrayIdentity(call.expression.expression)
+            const state: Option<Sequence> = Option.fromUndefined(this.liveArrays.get(array))
+            if (state.isNone()) continue
+            const change: Option<ArrayEdit> = Option.fromUndefined(
+              ArrayEdit.read(call, state.value.length, this.checker),
+            )
+            if (change.isSome())
+              this.returnedElements.set(call, this.cut(state.value, change.value))
+            this.editor(array, bindings, new Set())(state.value, call)
           }
         }
       } finally {
@@ -354,456 +694,731 @@ export class CallTargets {
     return true
   }
 
-  private editor(list:ts.Expression,bindings:Bindings,seen:Set<ts.Expression>) {
-    const read = (item: ts.Expression) => this.slot(this.source(item),bindings,seen)
-    const update = (state: CallTarget[][], op: ts.Expression): void => {
-      if (ts.isBinaryExpression(op) && op.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-          ts.isPropertyAccessExpression(op.left) && op.left.name.text === 'length' &&
-          this.arrayIdentity(op.left.expression) === list) {
-        const size = this.checker.getTypeAtLocation(op.right)
-        if (size.isNumberLiteral() && size.value >= 0) state.splice(size.value)
-        return
-      }
-      if (ts.isBinaryExpression(op) && op.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-          ts.isElementAccessExpression(op.left) && this.arrayIdentity(op.left.expression) === list) {
-        const index = this.checker.getTypeAtLocation(op.left.argumentExpression)
-        const incoming = read(op.right)
-        if (index.isNumberLiteral()) state.splice(index.value, 1, incoming)
-        else if (ts.isPropertyAccessExpression(op.left.argumentExpression) &&
-            op.left.argumentExpression.name.text === 'length' &&
-            this.signatures.value(op.left.argumentExpression.expression) === list) state.push(incoming)
-        else for (let i = 0; i < state.length; i++) state.splice(i,1,[...(state[i] ?? []), ...incoming])
-      }
-      if (!ts.isCallExpression(op) || !ts.isPropertyAccessExpression(op.expression) ||
-          this.arrayIdentity(op.expression.expression) !== list) return
-      if (ArrayEdit.reorder(op.expression.name.text,op.arguments,this.checker,state,read)) return
-      if (op.expression.name.text === 'copyWithin') state.fill([...new Set(state.flat())])
-      if (op.expression.name.text === 'fill' && op.arguments[0]) {
-        const targets = read(op.arguments[0])
-        for (let i=0; i<state.length; i++) state.splice(i,1,[...(state[i] ?? []), ...targets])
-      }
-      const edit = ArrayEdit.read(op, state.length, this.checker)
-      if (edit) {
-        const inserted=edit.inserted.flatMap(arg=>{
-          if (!ts.isSpreadElement(arg)) return [read(arg)]
-          if (this.arrayIdentity(arg.expression)===list) return state.slice()
-          return this.slots(this.elements(arg.expression,bindings,new Set(seen)))
-        })
-        state.splice(edit.start,edit.removed,...inserted)
-      }
-    }
-    return update
+  /** @fallback A hole that receives appended targets starts from no targets. */
+  private append(state: Sequence, targets: readonly CallTarget[]): void {
+    for (let i: number = 0; i < state.length; i++)
+      state.splice(i, 1, [...(state[i] ?? []), ...targets])
   }
 
-  private applyBody(body:ts.Node, state:CallTarget[][],
-    update:(state:CallTarget[][],op:ts.Expression)=>void, test:(value:ts.Expression)=>boolean|undefined):void {
-    const visit = (node:ts.Node):boolean=>{
+  private editor(list: ts.Expression, bindings: Bindings, seen: Visited): SlotEditor {
+    const read = (item: ts.Expression): CallTarget[] => this.slot(this.source(item), bindings, seen)
+    return (state: Sequence, op: ts.Expression): void => {
+      if (ts.isBinaryExpression(op) && op.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        if (
+          ts.isPropertyAccessExpression(op.left) &&
+          op.left.name.text === 'length' &&
+          this.arrayIdentity(op.left.expression) === list
+        ) {
+          const size: ts.Type = this.checker.getTypeAtLocation(op.right)
+          if (size.isNumberLiteral() && size.value >= 0) state.splice(size.value)
+          return
+        }
+        if (
+          ts.isElementAccessExpression(op.left) &&
+          this.arrayIdentity(op.left.expression) === list
+        ) {
+          const index: ts.Type = this.checker.getTypeAtLocation(op.left.argumentExpression)
+          const incoming: CallTarget[] = read(op.right)
+          if (index.isNumberLiteral()) state.splice(index.value, 1, incoming)
+          else if (
+            ts.isPropertyAccessExpression(op.left.argumentExpression) &&
+            op.left.argumentExpression.name.text === 'length' &&
+            this.signatures.value(op.left.argumentExpression.expression) === list
+          )
+            state.push(incoming)
+          else this.append(state, incoming)
+        }
+      }
+      if (
+        !ts.isCallExpression(op) ||
+        !ts.isPropertyAccessExpression(op.expression) ||
+        this.arrayIdentity(op.expression.expression) !== list
+      )
+        return
+      if (ArrayEdit.reorder(op.expression.name.text, op.arguments, this.checker, state, read))
+        return
+      if (op.expression.name.text === 'copyWithin') state.fill([...new Set(state.flat())])
+      const filled: Option<ts.Expression> = Option.fromUndefined(op.arguments[0])
+      if (op.expression.name.text === 'fill' && filled.isSome())
+        this.append(state, read(filled.value))
+      const edit: Option<ArrayEdit> = Option.fromUndefined(
+        ArrayEdit.read(op, state.length, this.checker),
+      )
+      if (edit.isSome()) {
+        const inserted: CallTarget[][] = edit.value.inserted.flatMap(
+          (arg: ts.Expression): CallTarget[][] => {
+            if (!ts.isSpreadElement(arg)) return [read(arg)]
+            if (this.arrayIdentity(arg.expression) === list) return state.slice()
+            return this.slots(this.elements(arg.expression, bindings, new Set(seen)))
+          },
+        )
+        state.splice(edit.value.start, edit.value.removed, ...inserted)
+      }
+    }
+  }
+
+  private applyBody(
+    body: ts.Node,
+    state: Sequence,
+    update: SlotEditor,
+    test: NonNullable<CallTarget['test']>,
+  ): void {
+    const visit = (node: ts.Node): boolean => {
       if (ts.isBlock(node)) {
         for (const part of node.statements) if (!visit(part)) return false
       } else if (ts.isIfStatement(node)) {
-        const result=test(node.expression)
-        if (result!==undefined) {
-          const arm=result?node.thenStatement:node.elseStatement
-          if (arm) return visit(arm)
+        const result: Option<boolean> = test(node.expression)
+        if (result.isSome()) {
+          const arm: Option<ts.Statement> = Option.fromUndefined(
+            result.value ? node.thenStatement : node.elseStatement,
+          )
+          if (arm.isSome()) return visit(arm.value)
         }
-      } else if (ts.isExpressionStatement(node)) update(state,node.expression)
-      else if (ts.isExpression(node)) update(state,node)
-      else if (ts.isReturnStatement(node) || ts.isBreakStatement(node) || ts.isContinueStatement(node)) return false
+      } else if (ts.isExpressionStatement(node)) update(state, node.expression)
+      else if (ts.isExpression(node)) update(state, node)
+      else if (
+        ts.isReturnStatement(node) ||
+        ts.isBreakStatement(node) ||
+        ts.isContinueStatement(node)
+      )
+        return false
       return true
     }
     visit(body)
   }
 
-  private loopElements(loop:ts.ForOfStatement,bindings:Bindings,seen:Set<ts.Expression>,use:ts.Expression):readonly CallTarget[] {
-    const paths=this.sequences(loop.expression,bindings,seen)
-    const list=this.arrayIdentity(loop.expression)
-    if (!ts.isBlock(loop.statement)) return paths.flatMap(state=>this.indexed(state))
-    const update=this.editor(list,bindings,seen)
-    return paths.flatMap(state=>this.visitLoop(loop,list,state.slice(),update,use,bindings))
+  private loopElements(
+    loop: ts.ForOfStatement,
+    bindings: Bindings,
+    seen: Visited,
+    use: ts.Expression,
+  ): readonly CallTarget[] {
+    const paths: MutableList<Sequence> = this.sequences(loop.expression, bindings, seen)
+    const list: ts.Expression = this.arrayIdentity(loop.expression)
+    if (!ts.isBlock(loop.statement))
+      return paths.flatMap((state: Sequence): CallTarget[] => this.indexed(state))
+    const update: SlotEditor = this.editor(list, bindings, seen)
+    return paths.flatMap((state: Sequence): readonly CallTarget[] =>
+      this.visitLoop(loop, list, state.slice(), update, Option.Some(use), bindings),
+    )
   }
 
-  private visitLoop(loop:ts.ForOfStatement,list:ts.Expression,slots:CallTarget[][],
-    update:(state:CallTarget[][],op:ts.Expression)=>void,use?:ts.Expression,bindings:Bindings=new Map()):readonly CallTarget[] {
-    const visited:CallTarget[]=[]
-    const counters=new Map<ts.Declaration,number>()
-    const variable=ts.isVariableDeclarationList(loop.initializer)?loop.initializer.declarations[0]:undefined
-    for (const part of ts.isBlock(loop.statement)?loop.statement.statements:[loop.statement]) {
+  /** @fallback A hole in the iterated slots contributes no targets. */
+  private visitLoop(
+    loop: ts.ForOfStatement,
+    list: ts.Expression,
+    slots: Sequence,
+    update: SlotEditor,
+    use: Option<ts.Expression>,
+    bindings: Bindings,
+  ): readonly CallTarget[] {
+    const visited: CallTarget[] = []
+    const counters: Map<ts.Declaration, number> = new Map()
+    const variable: Option<ts.VariableDeclaration> = ts.isVariableDeclarationList(loop.initializer)
+      ? Option.fromUndefined(loop.initializer.declarations[0])
+      : Option.None()
+    for (const part of this.bodyStatements(loop.statement)) {
       if (!ts.isExpressionStatement(part)) continue
-      const expr=part.expression
-      if ((ts.isPostfixUnaryExpression(expr)||ts.isPrefixUnaryExpression(expr)) &&
-          expr.operator===ts.SyntaxKind.PlusPlusToken) {
-        const symbol=this.checker.getSymbolAtLocation(expr.operand)?.valueDeclaration
-        if (symbol && ts.isVariableDeclaration(symbol) && symbol.initializer &&
-            Expression.number(symbol.initializer,this.checker)===0) counters.set(symbol,0)
-      }
+      const operand: Option<ts.Expression> = this.incremented(part.expression)
+      if (operand.isNone()) continue
+      const symbol: Option<ts.Declaration> = this.declarationOf(operand.value)
+      if (symbol.isNone() || !ts.isVariableDeclaration(symbol.value)) continue
+      const first: Option<number> = Option.fromUndefined(symbol.value.initializer).flatMap(
+        (value: ts.Expression): Option<number> => this.numberOf(value),
+      )
+      if (first.isSome() && first.value === 0) counters.set(symbol.value, 0)
     }
     // An array iterator observes appended entries. Stop re-evaluating an unbounded
     // append once it can only repeat targets already visited.
-    const initial=slots.length
-    const processed=new Set<ts.FunctionLikeDeclaration>()
-    for (let i=0;i<slots.length;i++) {
-      const group=slots[i] ?? []
-      if (i>=initial && group.every(item=>processed.has(item.declaration))) break
-      const scope=new Map(bindings)
-      if (variable) scope.set(variable,group)
+    const initial: number = slots.length
+    const processed: Set<ts.FunctionLikeDeclaration> = new Set()
+    for (let i: number = 0; i < slots.length; i++) {
+      const group: CallTarget[] = slots[i] ?? []
+      if (
+        i >= initial &&
+        group.every((item: CallTarget): boolean => processed.has(item.declaration))
+      )
+        break
+      const scope: Map<ts.Declaration, readonly CallTarget[]> = new Map(bindings)
+      if (variable.isSome()) scope.set(variable.value, group)
       for (const item of group) processed.add(item.declaration)
-      const test=(expression:ts.Expression):boolean|undefined=>{
-        if (!ts.isBinaryExpression(expression)) return this.conditions.evaluate(expression)
-        const left=expression.left
-        const local=this.checker.getSymbolAtLocation(left)?.valueDeclaration
-        const value=local && counters.has(local)?counters.get(local):
-          ts.isPropertyAccessExpression(left) && left.name.text==='length' &&
-          this.arrayIdentity(left.expression)===list ? slots.length:undefined
-        const number=Expression.number(expression.right,this.checker)
-        if (value===undefined || number===undefined)
-          return this.matches(expression,scope,new Set(),undefined,i,undefined,undefined)
-        return FlowConditions.compare(value,number,expression.operatorToken.kind)
+      const test = (expression: ts.Expression): Option<boolean> => {
+        if (!ts.isBinaryExpression(expression)) return this.truthOf(expression)
+        const left: ts.Expression = expression.left
+        const local: Option<ts.Declaration> = this.declarationOf(left)
+        let value: Option<number> = Option.None()
+        if (local.isSome() && counters.has(local.value))
+          value = Option.fromUndefined(counters.get(local.value))
+        else if (
+          ts.isPropertyAccessExpression(left) &&
+          left.name.text === 'length' &&
+          this.arrayIdentity(left.expression) === list
+        )
+          value = Option.Some(slots.length)
+        const bound: Option<number> = this.numberOf(expression.right)
+        if (value.isNone() || bound.isNone())
+          return this.matches(
+            expression,
+            scope,
+            new Set(),
+            Option.None(),
+            i,
+            Option.None(),
+            Option.None(),
+          )
+        return Option.fromUndefined(
+          FlowConditions.compare(value.value, bound.value, expression.operatorToken.kind),
+        )
       }
-      let reached=false
-      const execute=(part:ts.Statement):'next'|'skip'|'stop'=>{
+      const reached: ts.Statement[] = []
+      const execute = (part: ts.Statement): Flow => {
         if (ts.isBlock(part)) {
           for (const child of part.statements) {
-            const result=execute(child)
-            if (result!=='next') return result
+            const result: Flow = execute(child)
+            if (result !== Flow.Next) return result
           }
-          return 'next'
+          return Flow.Next
         }
         if (ts.isIfStatement(part)) {
-          const result=test(part.expression)
-          if (result!==undefined) {
-            const branch=result?part.thenStatement:part.elseStatement
-            return branch?execute(branch):'next'
+          const result: Option<boolean> = test(part.expression)
+          if (result.isSome()) {
+            const branch: Option<ts.Statement> = Option.fromUndefined(
+              result.value ? part.thenStatement : part.elseStatement,
+            )
+            return branch.isSome() ? execute(branch.value) : Flow.Next
           }
         }
-        if (use && part.pos<=use.pos && use.end<=part.end) reached=true
-        if (ts.isContinueStatement(part)) return 'skip'
-        if (ts.isBreakStatement(part)||ts.isReturnStatement(part)||ts.isThrowStatement(part)) return 'stop'
+        if (use.isSome() && part.pos <= use.value.pos && use.value.end <= part.end)
+          reached.push(part)
+        if (ts.isContinueStatement(part)) return Flow.Skip
+        if (ts.isBreakStatement(part) || ts.isReturnStatement(part) || ts.isThrowStatement(part))
+          return Flow.Stop
         if (ts.isExpressionStatement(part)) {
-          const expr=part.expression
-          if ((ts.isPrefixUnaryExpression(expr)||ts.isPostfixUnaryExpression(expr)) &&
-              expr.operator===ts.SyntaxKind.PlusPlusToken) {
-            const local=this.checker.getSymbolAtLocation(expr.operand)?.valueDeclaration
-            const n=local && counters.get(local)
-            if (local && n!==undefined) counters.set(local,n+1)
+          const expr: ts.Expression = part.expression
+          const local: Option<ts.Declaration> = this.incremented(expr).flatMap(
+            (operand: ts.Expression): Option<ts.Declaration> => this.declarationOf(operand),
+          )
+          if (local.isSome()) {
+            const count: Option<number> = Option.fromUndefined(counters.get(local.value))
+            if (count.isSome()) counters.set(local.value, count.value + 1)
           }
-          update(slots,expr)
+          update(slots, expr)
         }
-        return 'next'
+        return Flow.Next
       }
-      const result=execute(loop.statement)
-      if (reached) visited.push(...group)
-      if (result==='stop') break
+      const result: Flow = execute(loop.statement)
+      if (reached.length > 0) visited.push(...group)
+      if (result === Flow.Stop) break
     }
     return visited
   }
 
-  private slots(items:readonly CallTarget[]):CallTarget[][] {
-    const slots:CallTarget[][]=[]
-    for (const [i,item] of items.entries()) {
-      const index=item.elementIndex ?? i
-      const group=slots[index] ?? []
+  /**
+   * @fallback Targets without an element index keep their position in the list.
+   * @fallback The first target of a slot starts an empty group.
+   */
+  private slots(items: readonly CallTarget[]): Sequence {
+    const slots: Sequence = []
+    for (const [i, item] of items.entries()) {
+      const index: number = item.elementIndex ?? i
+      const group: CallTarget[] = slots[index] ?? []
       group.push(item)
-      slots[index]=group
+      slots[index] = group
     }
     return slots
   }
 
-
   private replay<T>(
-    block: ts.Block | ts.SourceFile, start: ts.Expression, use: ts.Node, initial: T[],
-    update: (state: T[], op: ts.Expression) => void, merge: (left: T[], right: T[]) => T[],
-    iterate?: (state:T[],loop:ts.ForOfStatement)=>boolean,
-    transfer?: (state:T[],loop:ts.ForStatement,count:number)=>boolean,
-  ): T[] {
-    const active = new Set<ts.Node>()
-    const flow = this.conditions
-    const visit = (statement: ts.Statement, input: T[], inside: boolean): T[] | undefined => {
-      if (!inside && (statement.end <= start.end || statement.pos >= use.pos)) return input
-      if (ts.isBlock(statement)) return sequence(statement.statements,input,inside)
+    block: ts.BlockLike,
+    start: ts.Expression,
+    use: ts.Node,
+    initial: MutableList<T>,
+    update: (state: MutableList<T>, op: ts.Expression) => void,
+    merge: (left: readonly T[], right: readonly T[]) => MutableList<T>,
+    iterate: Option<(state: MutableList<T>, loop: ts.ForOfStatement) => boolean>,
+    transfer: Option<(state: MutableList<T>, loop: ts.ForStatement, count: number) => boolean>,
+  ): MutableList<T> {
+    const active: Set<ts.Node> = new Set()
+    const flow: FlowConditions = this.conditions
+    const visit = (
+      statement: ts.Statement,
+      input: MutableList<T>,
+      inside: boolean,
+    ): Option<MutableList<T>> => {
+      if (!inside && (statement.end <= start.end || statement.pos >= use.pos))
+        return Option.Some(input)
+      if (ts.isBlock(statement)) return sequence(statement.statements, input, inside)
       if (ts.isIfStatement(statement)) {
-        const yes = statement.thenStatement
-        const no = statement.elseStatement
-        const known = flow.evaluate(statement.expression)
-        if (known === true) return visit(yes,input,inside)
-        if (known === false) return no ? visit(no,input,inside) : input
-        if (!inside && yes.pos <= use.pos && use.end <= yes.end) return visit(yes,input,inside)
-        if (!inside && no && no.pos <= use.pos && use.end <= no.end) return visit(no,input,inside)
-        const a = visit(yes,input.slice(),inside)
-        const b = no ? visit(no,input.slice(),inside) : input
-        return a && b ? merge(a,b) : a ?? b
+        const yes: ts.Statement = statement.thenStatement
+        const no: Option<ts.Statement> = Option.fromUndefined(statement.elseStatement)
+        const known: Option<boolean> = this.truthOf(statement.expression)
+        if (known.isSome()) {
+          if (known.value) return visit(yes, input, inside)
+          return no.isSome() ? visit(no.value, input, inside) : Option.Some(input)
+        }
+        if (!inside && yes.pos <= use.pos && use.end <= yes.end) return visit(yes, input, inside)
+        if (!inside && no.isSome() && no.value.pos <= use.pos && use.end <= no.value.end)
+          return visit(no.value, input, inside)
+        const a: Option<MutableList<T>> = visit(yes, input.slice(), inside)
+        const b: Option<MutableList<T>> = no.isSome()
+          ? visit(no.value, input.slice(), inside)
+          : Option.Some(input)
+        if (a.isSome() && b.isSome()) return Option.Some(merge(a.value, b.value))
+        return a.isSome() ? a : b
       }
       if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement))
-        return !inside && statement.end > use.pos ? input : undefined
+        return !inside && statement.end > use.pos ? Option.Some(input) : Option.None()
       if (!inside && statement.end > use.pos) {
         // The receiver is evaluated before the arguments, including edits in a call chain.
-        const prior = (part:ts.Node):void=>{
+        const prior = (part: ts.Node): void => {
           if (ts.isFunctionLike(part) || part.pos >= use.pos) return
-          ts.forEachChild(part,prior)
-          if (ts.isCallExpression(part) && part.end <= use.pos) update(input,part)
+          ts.forEachChild(part, prior)
+          if (ts.isCallExpression(part) && part.end <= use.pos) update(input, part)
         }
         prior(statement)
-        return input
+        return Option.Some(input)
       }
-      if (ts.isForStatement(statement) || ts.isForOfStatement(statement) ||
-          ts.isWhileStatement(statement) || ts.isDoStatement(statement)) {
-        let count: number | undefined
-        if (ts.isForStatement(statement)) count = flow.iterations(statement)
+      if (
+        ts.isForStatement(statement) ||
+        ts.isForOfStatement(statement) ||
+        ts.isWhileStatement(statement) ||
+        ts.isDoStatement(statement)
+      ) {
+        let count: Option<number> = Option.None()
+        if (ts.isForStatement(statement)) count = Option.fromUndefined(flow.iterations(statement))
         else if (ts.isForOfStatement(statement)) {
-          if (iterate?.(input,statement)) return input
-          const iterable = flow.select(statement.expression)
+          if (iterate.isSome() && iterate.value(input, statement)) return Option.Some(input)
+          const iterable: ts.Expression = flow.select(statement.expression)
           if (ts.isArrayLiteralExpression(iterable) && !iterable.elements.some(ts.isSpreadElement))
-            count = iterable.elements.length
-        } else if (flow.evaluate(statement.expression) === false) count = ts.isDoStatement(statement) ? 1 : 0
-        if (count === 0) return input
-        if (count!==undefined && ts.isForStatement(statement) && !inside && transfer?.(input,statement,count))
-          return input
+            count = Option.Some(iterable.elements.length)
+        } else if (!this.truthOf(statement.expression).getOr(true))
+          count = Option.Some(ts.isDoStatement(statement) ? 1 : 0)
+        if (count.isSome() && count.value === 0) return Option.Some(input)
+        if (
+          count.isSome() &&
+          ts.isForStatement(statement) &&
+          !inside &&
+          transfer.isSome() &&
+          transfer.value(input, statement, count.value)
+        )
+          return Option.Some(input)
         // Skip unrelated loops before expanding iterations for a particular collection.
-        const touches = (part: ts.Node): true | undefined => {
+        const touches = (part: ts.Node): boolean => {
           if (ts.isIdentifier(part) && this.source(part) === start) return true
           if (ts.isCallExpression(part) && ts.isIdentifier(part.expression)) {
-            const callable = this.source(part.expression)
-            if (ts.isArrowFunction(callable) || ts.isFunctionExpression(callable) ||
-                this.checker.getSymbolAtLocation(callable)?.valueDeclaration?.kind === ts.SyntaxKind.FunctionDeclaration)
+            const callable: ts.Expression = this.source(part.expression)
+            if (
+              ts.isArrowFunction(callable) ||
+              ts.isFunctionExpression(callable) ||
+              this.checker.getSymbolAtLocation(callable)?.valueDeclaration?.kind ===
+                ts.SyntaxKind.FunctionDeclaration
+            )
               return true
           }
-          return ts.forEachChild(part,touches)
+          return ts.forEachChild(part, touches) === true
         }
-        if (!touches(statement.statement)) return input
-        if (ts.isForStatement(statement) && count!==undefined && statement.initializer &&
-            ts.isVariableDeclarationList(statement.initializer)) {
-          const counter=statement.initializer.declarations[0]
-          const symbol=counter && this.checker.getSymbolAtLocation(counter.name)
-          const offset=counter?.initializer && Expression.number(counter.initializer,this.checker)
-          const parts=ts.isBlock(statement.statement)?statement.statement.statements:[statement.statement]
-          let current=input
-          for (let i=0;i<count;i++) {
-            const stop=flow.atIndex(symbol,(offset ?? 0)+i,()=>{
-              for (const part of parts) {
-                const truth=ts.isIfStatement(part)?flow.evaluate(part.expression):undefined
-                const child=ts.isIfStatement(part)&&truth!==undefined ? (truth?part.thenStatement:part.elseStatement):part
-                if (!child) continue
-                if (ts.isBreakStatement(child)) return true
-                if (ts.isContinueStatement(child)) return false
-                const next=visit(child,current,true)
-                if (!next) return true
-                current=next
-              }
-              return false
-            })
-            if (stop) break
+        if (!touches(statement.statement)) return Option.Some(input)
+        if (ts.isForStatement(statement) && count.isSome()) {
+          const declarations: Option<ts.Node> = Option.fromUndefined(statement.initializer)
+          if (declarations.isSome() && ts.isVariableDeclarationList(declarations.value)) {
+            const counter: Option<ts.VariableDeclaration> = Option.fromUndefined(
+              declarations.value.declarations[0],
+            )
+            const symbol: Option<ts.Symbol> = counter.flatMap(
+              (item: ts.VariableDeclaration): Option<ts.Symbol> =>
+                Option.fromUndefined(this.checker.getSymbolAtLocation(item.name)),
+            )
+            const offset: Option<number> = counter
+              .flatMap(
+                (item: ts.VariableDeclaration): Option<ts.Expression> =>
+                  Option.fromUndefined(item.initializer),
+              )
+              .flatMap((value: ts.Expression): Option<number> => this.numberOf(value))
+            const parts: readonly ts.Statement[] = this.bodyStatements(statement.statement)
+            let current: MutableList<T> = input
+            for (let i: number = 0; i < count.value; i++) {
+              const stop: boolean = flow.atIndex(
+                symbol.toUndefined(),
+                offset.getOr(0) + i,
+                (): boolean => {
+                  for (const part of parts) {
+                    const truth: Option<boolean> = ts.isIfStatement(part)
+                      ? this.truthOf(part.expression)
+                      : Option.None()
+                    const child: Option<ts.Statement> =
+                      ts.isIfStatement(part) && truth.isSome()
+                        ? Option.fromUndefined(
+                            truth.value ? part.thenStatement : part.elseStatement,
+                          )
+                        : Option.Some(part)
+                    if (child.isNone()) continue
+                    if (ts.isBreakStatement(child.value)) return true
+                    if (ts.isContinueStatement(child.value)) return false
+                    const next: Option<MutableList<T>> = visit(child.value, current, true)
+                    if (next.isNone()) return true
+                    current = next.value
+                  }
+                  return false
+                },
+              )
+              if (stop) break
+            }
+            return Option.Some(current)
           }
-          return current
         }
-        const state = visit(statement.statement,input.slice(),true)
-        if (!state) return count === undefined ? input : undefined
-        if (count === undefined) return merge(input,state)
-        let current: T[] | undefined = state
-        for (let i=1; i<count && current; i++) current = visit(statement.statement,current,true)
+        const state: Option<MutableList<T>> = visit(statement.statement, input.slice(), true)
+        if (state.isNone()) return count.isNone() ? Option.Some(input) : Option.None()
+        if (count.isNone()) return Option.Some(merge(input, state.value))
+        let current: Option<MutableList<T>> = state
+        for (let i: number = 1; i < count.value && current.isSome(); i++)
+          current = visit(statement.statement, current.value, true)
         return current
       }
-      const nested = (part:ts.Node,state:T[]):T[]=>{
+      const nested = (part: ts.Node, state: MutableList<T>): MutableList<T> => {
         if (ts.isFunctionLike(part)) return state
-        if (ts.isConditionalExpression(part) || (ts.isBinaryExpression(part) &&
-            (part.operatorToken.kind===ts.SyntaxKind.AmpersandAmpersandToken ||
-             part.operatorToken.kind===ts.SyntaxKind.BarBarToken))) {
-          const condition=ts.isConditionalExpression(part)?part.condition:part.left
-          const yes=ts.isConditionalExpression(part)?part.whenTrue:
-            part.operatorToken.kind===ts.SyntaxKind.AmpersandAmpersandToken?part.right:undefined
-          const no=ts.isConditionalExpression(part)?part.whenFalse:
-            part.operatorToken.kind===ts.SyntaxKind.BarBarToken?part.right:undefined
-          const after=nested(condition,state)
-          const known=flow.evaluate(condition)
-          const branch=(arm:ts.Expression|undefined,truth:boolean)=>
-            arm?flow.when(condition,truth,()=>nested(arm,after.slice())):after
-          if (known!==undefined) return branch(known?yes:no,known)
-          return merge(branch(yes,true),branch(no,false))
+        if (
+          ts.isConditionalExpression(part) ||
+          (ts.isBinaryExpression(part) &&
+            (part.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+              part.operatorToken.kind === ts.SyntaxKind.BarBarToken))
+        ) {
+          const condition: ts.Expression = ts.isConditionalExpression(part)
+            ? part.condition
+            : part.left
+          let yes: Option<ts.Expression> = Option.None()
+          let no: Option<ts.Expression> = Option.None()
+          if (ts.isConditionalExpression(part)) {
+            yes = Option.Some(part.whenTrue)
+            no = Option.Some(part.whenFalse)
+          } else if (part.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+            yes = Option.Some(part.right)
+          else no = Option.Some(part.right)
+          const after: MutableList<T> = nested(condition, state)
+          const known: Option<boolean> = this.truthOf(condition)
+          const branch = (arm: Option<ts.Expression>, truth: boolean): MutableList<T> =>
+            arm.isSome()
+              ? flow.when(condition, truth, (): MutableList<T> => nested(arm.value, after.slice()))
+              : after
+          if (known.isSome()) return branch(known.value ? yes : no, known.value)
+          return merge(branch(yes, true), branch(no, false))
         }
-        let result=state
-        ts.forEachChild(part,child=>{result=nested(child,result)})
-        if (ts.isCallExpression(part) || ts.isBinaryExpression(part)) update(result,part)
+        let result: MutableList<T> = state
+        ts.forEachChild(part, (child: ts.Node): void => {
+          result = nested(child, result)
+        })
+        if (ts.isCallExpression(part) || ts.isBinaryExpression(part)) update(result, part)
         return result
       }
       if (ts.isVariableStatement(statement)) {
-        let state=input
-        for (const variable of statement.declarationList.declarations)
-          if (variable.initializer && variable.initializer !== start) state=nested(variable.initializer,state)
-        return state
+        let state: MutableList<T> = input
+        for (const variable of statement.declarationList.declarations) {
+          const value: Option<ts.Expression> = Option.fromUndefined(variable.initializer)
+          if (value.isSome() && value.value !== start) state = nested(value.value, state)
+        }
+        return Option.Some(state)
       }
-      if (!ts.isExpressionStatement(statement)) return input
-      const op = statement.expression
-      const evaluated=nested(op,input)
-      if (evaluated!==input) return evaluated
-      if (!ts.isCallExpression(op)) return input
-      const target = this.signatures.value(op.expression)
-      const fn = ts.isArrowFunction(target) || ts.isFunctionExpression(target) ? target :
-        this.checker.getResolvedSignature(op)?.declaration
-      if (!fn || !ts.isFunctionLike(fn) || !('body' in fn) || !fn.body || active.has(fn) ||
-          fn.getSourceFile().isDeclarationFile) return input
-      const captured = fn.pos > start.end && fn.end <= block.end && fn.getSourceFile() === start.getSourceFile()
+      if (!ts.isExpressionStatement(statement)) return Option.Some(input)
+      const op: ts.Expression = statement.expression
+      const evaluated: MutableList<T> = nested(op, input)
+      if (evaluated !== input) return Option.Some(evaluated)
+      if (!ts.isCallExpression(op)) return Option.Some(input)
+      const target: ts.Expression = this.signatures.value(op.expression)
+      const fn: Option<ts.Node> =
+        ts.isArrowFunction(target) || ts.isFunctionExpression(target)
+          ? Option.Some(target)
+          : Option.fromUndefined(this.checker.getResolvedSignature(op)?.declaration)
+      if (fn.isNone() || !ts.isFunctionLike(fn.value)) return Option.Some(input)
+      const callee: ts.SignatureDeclaration = fn.value
+      const body: Option<ts.ConciseBody> = this.declaredBody(callee)
+      if (body.isNone() || active.has(callee) || callee.getSourceFile().isDeclarationFile)
+        return Option.Some(input)
+      const captured: boolean =
+        callee.pos > start.end &&
+        callee.end <= block.end &&
+        callee.getSourceFile() === start.getSourceFile()
       const entries: [ts.Symbol, ts.Expression][] = []
-      for (const [i,arg] of op.arguments.entries()) {
-        const parameter = fn.parameters[i]
-        if (!parameter) continue
-        const value = this.source(arg)
-        const symbol = this.checker.getSymbolAtLocation(parameter.name)
-        if (symbol) entries.push([symbol,value])
+      for (const [i, arg] of op.arguments.entries()) {
+        const parameter: Option<ts.ParameterDeclaration> = Option.fromUndefined(
+          callee.parameters[i],
+        )
+        if (parameter.isNone()) continue
+        const value: ts.Expression = this.source(arg)
+        const symbol: Option<ts.Symbol> = Option.fromUndefined(
+          this.checker.getSymbolAtLocation(parameter.value.name),
+        )
+        if (symbol.isSome()) entries.push([symbol.value, value])
       }
-      if (!captured && !entries.some(([,value]) => value === start)) return input
-      active.add(fn)
-      for (const [symbol,value] of entries) this.argumentsAtCall.set(symbol,value)
-      const body = fn.body
-      let result = input
-      if (ts.isBlock(body)) result = sequence(body.statements,input,true) ?? input
-      else update(input,body)
+      if (
+        !captured &&
+        !entries.some(([, value]: [ts.Symbol, ts.Expression]): boolean => value === start)
+      )
+        return Option.Some(input)
+      active.add(callee)
+      for (const [symbol, value] of entries) this.argumentsAtCall.set(symbol, value)
+      let result: MutableList<T> = input
+      if (ts.isBlock(body.value)) result = sequence(body.value.statements, input, true).getOr(input)
+      else update(input, body.value)
       for (const [symbol] of entries) this.argumentsAtCall.delete(symbol)
-      active.delete(fn)
-      return result
+      active.delete(callee)
+      return Option.Some(result)
     }
-    const sequence = (statements: readonly ts.Statement[], input: T[], inside: boolean): T[] | undefined => {
-      let state: T[] | undefined = input
+    const sequence = (
+      statements: readonly ts.Statement[],
+      input: MutableList<T>,
+      inside: boolean,
+    ): Option<MutableList<T>> => {
+      let state: Option<MutableList<T>> = Option.Some(input)
       for (const statement of statements) {
-        if (!state) break
-        state = visit(statement,state,inside)
+        if (state.isNone()) break
+        state = visit(statement, state.value, inside)
       }
       return state
     }
-    const required = flow.required(use,block)
-    const read = (index:number):T[]=>{
-      for (let i=index;i<required.length;i++) {
-        const constraint=required[i]
-        if (!constraint) continue
-        const {condition,truth}=constraint
-        const fact=flow.test(condition)
-        if (!fact) continue
-        const known=flow.evaluate(condition)
-        if (known !== undefined && known !== truth) return []
-        return flow.assuming(fact.symbol,fact.positive===truth,()=>read(i+1))
+    const required: readonly Guard[] = flow.required(use, block)
+    const read = (index: number): MutableList<T> => {
+      for (let i: number = index; i < required.length; i++) {
+        const constraint: Option<Guard> = Option.fromUndefined(required[i])
+        if (constraint.isNone()) continue
+        const fact: Option<Fact> = this.factOf(constraint.value.condition)
+        if (fact.isNone()) continue
+        const known: Option<boolean> = this.truthOf(constraint.value.condition)
+        if (known.isSome() && known.value !== constraint.value.truth) return []
+        return flow.assuming(
+          fact.value.symbol,
+          fact.value.positive === constraint.value.truth,
+          (): MutableList<T> => read(i + 1),
+        )
       }
-      return sequence(block.statements,initial,false) ?? []
+      return sequence(block.statements, initial, false).getOr([])
     }
     return read(0)
   }
 
-  private arrayIdentity(expression:ts.Expression):ts.Expression {
-    return ArrayEdit.storage(this.source(expression),this.checker)
+  private arrayIdentity(expression: ts.Expression): ts.Expression {
+    return ArrayEdit.storage(this.source(expression), this.checker)
   }
 
   private source(expression: ts.Expression): ts.Expression {
-    const value = this.conditions.select(expression)
+    const value: ts.Expression = this.conditions.select(expression)
     if (!ts.isIdentifier(value)) return value
-    const symbol = this.checker.getSymbolAtLocation(value)
-    return symbol ? this.argumentsAtCall.get(symbol) ?? value : value
+    return Option.fromUndefined(this.checker.getSymbolAtLocation(value))
+      .flatMap(
+        (symbol: ts.Symbol): Option<ts.Expression> =>
+          Option.fromUndefined(this.argumentsAtCall.get(symbol)),
+      )
+      .getOr(value)
   }
 
   private collectionSource(
-    list: ts.Expression, bindings: Bindings, seen: Set<ts.Expression>,
-  ): Sequence[] {
-    const nested = new Set(seen).add(list)
+    list: ts.Expression,
+    bindings: Bindings,
+    seen: Visited,
+  ): MutableList<Sequence> {
+    const nested: Visited = new Set(seen).add(list)
     if (ts.isConditionalExpression(list))
-      return [list.whenTrue,list.whenFalse].flatMap(item => this.sequences(item,bindings,new Set(nested)))
-    if (!ts.isCallExpression(list)) return this.initialElements(list,bindings,seen)
-    const access = list.expression
-    const declaration = this.checker.getResolvedSignature(list)?.declaration
-    if (ts.isPropertyAccessExpression(access) && declaration &&
-        this.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
-      if (access.name.text === 'from' && list.arguments[0] &&
-          this.checker.getTypeAtLocation(access.expression).getSymbol()?.name === 'ArrayConstructor') {
-        const input = list.arguments[0]
-        const source = this.sequences(input,bindings,nested)
-        const transform = list.arguments[1]
-        return transform ? source.map(state=>this.slots(this.transform(input,this.indexed(state),transform,false,bindings,seen))) : source
+      return [list.whenTrue, list.whenFalse].flatMap((item: ts.Expression): Sequence[] =>
+        this.sequences(item, bindings, new Set(nested)),
+      )
+    if (!ts.isCallExpression(list)) return this.initialElements(list, bindings, seen)
+    const access: ts.LeftHandSideExpression = list.expression
+    const declaration: Option<ts.Node> = Option.fromUndefined(
+      this.checker.getResolvedSignature(list)?.declaration,
+    )
+    if (
+      ts.isPropertyAccessExpression(access) &&
+      declaration.isSome() &&
+      this.program.isSourceFileDefaultLibrary(declaration.value.getSourceFile())
+    ) {
+      const first: Option<ts.Expression> = Option.fromUndefined(list.arguments[0])
+      if (
+        access.name.text === 'from' &&
+        first.isSome() &&
+        this.checker.getTypeAtLocation(access.expression).getSymbol()?.name === 'ArrayConstructor'
+      ) {
+        const source: MutableList<Sequence> = this.sequences(first.value, bindings, nested)
+        const transform: Option<ts.Expression> = Option.fromUndefined(list.arguments[1])
+        return transform.isSome()
+          ? source.map(
+              (state: Sequence): Sequence =>
+                this.slots(
+                  this.transform(
+                    first.value,
+                    this.indexed(state),
+                    transform.value,
+                    false,
+                    bindings,
+                    seen,
+                  ),
+                ),
+            )
+          : source
       }
-      if (access.name.text === 'values') return this.sequences(access.expression,bindings,nested)
-      if (this.arrayMethod(list)) return this.arrayResult(list,access,bindings,nested)
+      if (access.name.text === 'values') return this.sequences(access.expression, bindings, nested)
+      if (this.arrayMethod(list)) return this.arrayResult(list, access, bindings, nested)
       return []
     }
     const results: Sequence[] = []
-    for (const target of this.resolve(access,bindings,nested)) {
-      const body = target.declaration.body
-      if (!body) continue
-      const scope = this.bind(target,list.arguments,bindings,nested)
-      this.atInvocation(body,list,()=>this.conditions.withArguments(target.declaration,list.arguments,()=>
-        this.returns(body,input=>results.push(...this.sequences(input,scope,new Set(nested))))))
+    for (const target of this.resolve(access, bindings, nested)) {
+      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      if (body.isNone()) continue
+      const scope: Bindings = this.bind(target, list.arguments, bindings, nested)
+      this.atInvocation(body.value, list, (): void =>
+        this.conditions.withArguments(target.declaration, list.arguments, (): void =>
+          this.returns(body.value, (input: ts.Expression): void => {
+            results.push(...this.sequences(input, scope, new Set(nested)))
+          }),
+        ),
+      )
     }
     return results
   }
 
   private arrayResult(
-    call:ts.CallExpression, access:ts.PropertyAccessExpression, bindings:Bindings,
-    seen:Set<ts.Expression>,
-  ):Sequence[] {
-    const method = access.name.text
-    const input = access.expression
-    let paths = this.sequences(input,bindings,new Set(seen))
+    call: ts.CallExpression,
+    access: ts.PropertyAccessExpression,
+    bindings: Bindings,
+    seen: Visited,
+  ): MutableList<Sequence> {
+    const method: string = access.name.text
+    const input: ts.Expression = access.expression
+    let paths: MutableList<Sequence> = this.sequences(input, bindings, new Set(seen))
     if (method === 'concat') {
       for (const argument of call.arguments) {
-        const type=this.checker.getTypeAtLocation(argument)
-        const suffixes = this.checker.isArrayType(type) || this.checker.isTupleType(type)
-          ? this.sequences(argument,bindings,new Set(seen)) : [[[...this.resolve(argument,bindings,new Set(seen))]]]
-        paths = paths.flatMap(state=>suffixes.map(suffix=>state.concat(suffix)))
+        const type: ts.Type = this.checker.getTypeAtLocation(argument)
+        const suffixes: readonly Sequence[] =
+          this.checker.isArrayType(type) || this.checker.isTupleType(type)
+            ? this.sequences(argument, bindings, new Set(seen))
+            : [[[...this.resolve(argument, bindings, new Set(seen))]]]
+        paths = paths.flatMap((state: Sequence): Sequence[] =>
+          suffixes.map((suffix: Sequence): Sequence => state.concat(suffix)),
+        )
       }
       return paths
     }
-    return paths.map(state=>{
-      const callback = call.arguments[0]
-      if ((method === 'find' || method === 'findLast') && callback) {
-        const steps = this.traverse(method,callback,bindings,this.indexed(state),input)
-        return [steps.filter(step=>step.result!==false).map(step=>step.element)]
+    return paths.map((state: Sequence): Sequence => {
+      const callback: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
+      if ((method === 'find' || method === 'findLast') && callback.isSome()) {
+        const steps: readonly TraversalStep[] = this.traverse(
+          method,
+          callback.value,
+          bindings,
+          this.indexed(state),
+          input,
+          Option.None(),
+        )
+        return [
+          steps
+            .filter((step: TraversalStep): boolean => step.result.getOr(true))
+            .map((step: TraversalStep): CallTarget => step.element),
+        ]
       }
       if (method === 'toReversed') return state.slice().reverse()
       if (method === 'reverse' || method === 'fill' || method === 'copyWithin') {
-        const result=state.slice()
-        this.editor(this.arrayIdentity(input),bindings,seen)(result,call)
+        const result: Sequence = state.slice()
+        this.editor(this.arrayIdentity(input), bindings, seen)(result, call)
         return result
       }
       if (method === 'at') {
-        const position = callback && Expression.number(callback,this.checker)
-        if (position===undefined) return state
-        const item=state.at(position)
-        return item?[item]:[]
+        const position: Option<number> = callback.flatMap(
+          (value: ts.Expression): Option<number> => this.numberOf(value),
+        )
+        if (position.isNone()) return state
+        const item: Option<CallTarget[]> = Option.fromUndefined(state.at(position.value))
+        return item.isSome() ? [item.value] : []
       }
-      if (['slice','splice','shift','pop'].includes(method)) {
-        const edit = method === 'slice' ? ArrayEdit.slice(call,state.length,this.checker) :
-          ArrayEdit.read(call,state.length,this.checker)
-        return edit ? state.slice(edit.start,edit.start+edit.removed) : state
+      if (['slice', 'splice', 'shift', 'pop'].includes(method)) {
+        const edit: Option<ArrayEdit> = Option.fromUndefined(
+          method === 'slice'
+            ? ArrayEdit.slice(call, state.length, this.checker)
+            : ArrayEdit.read(call, state.length, this.checker),
+        )
+        return edit.isSome() ? this.cut(state, edit.value) : state
       }
-      if (!callback || (method !== 'map' && method !== 'filter')) return []
-      return this.slots(this.transform(input,this.indexed(state),callback,method === 'filter',bindings,seen))
+      if (callback.isNone() || (method !== 'map' && method !== 'filter')) return []
+      return this.slots(
+        this.transform(
+          input,
+          this.indexed(state),
+          callback.value,
+          method === 'filter',
+          bindings,
+          seen,
+        ),
+      )
     })
   }
 
-  private transform(input:ts.Expression,source:readonly CallTarget[],callback:ts.Expression,filter:boolean,bindings:Bindings,
-    seen:Set<ts.Expression>):readonly CallTarget[] {
-    const result:CallTarget[] = []
-    const original = this.source(input)
-    const data = ts.isArrayLiteralExpression(original) ? original.elements : []
-    const elements = source.length
-      ? source.map((item,i)=>({item,position:item.elementIndex ?? i}))
-      : data.map((_,position)=>({item:undefined,position}))
-    for (const target of this.resolve(callback,bindings,new Set(seen))) {
-      const {parameters,body} = target.declaration
-      if (!body) continue
-      const [parameter,position] = parameters.filter(p=>!ts.isIdentifier(p.name) || p.name.text !== 'this')
-      const returned = ts.isBlock(body) && body.statements.length === 1 ? body.statements[0] : body
-      const value = returned && ts.isReturnStatement(returned) ? returned.expression : returned
-      let index = 0
+  private transform(
+    input: ts.Expression,
+    source: readonly CallTarget[],
+    callback: ts.Expression,
+    filter: boolean,
+    bindings: Bindings,
+    seen: Visited,
+  ): readonly CallTarget[] {
+    const result: CallTarget[] = []
+    const original: ts.Expression = this.source(input)
+    const data: readonly ts.Expression[] = ts.isArrayLiteralExpression(original)
+      ? original.elements
+      : []
+    const elements: readonly TransformEntry[] =
+      source.length > 0
+        ? source.map(
+            (item: CallTarget, i: number): TransformEntry => ({
+              item: Option.Some(item),
+              position: Option.fromUndefined(item.elementIndex).getOr(i),
+            }),
+          )
+        : data.map(
+            (_: ts.Expression, position: number): TransformEntry => ({
+              item: Option.None(),
+              position,
+            }),
+          )
+    for (const target of this.resolve(callback, bindings, new Set(seen))) {
+      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      if (body.isNone()) continue
+      const parameters: readonly ts.ParameterDeclaration[] = this.valueParameters(
+        target.declaration,
+      )
+      const parameter: Option<ts.ParameterDeclaration> = Option.fromUndefined(parameters[0])
+      const position: Option<ts.ParameterDeclaration> = Option.fromUndefined(parameters[1])
+      const returned: Option<ts.Node> =
+        ts.isBlock(body.value) && body.value.statements.length === 1
+          ? Option.fromUndefined(body.value.statements[0])
+          : Option.Some(body.value)
+      const value: Option<ts.Node> =
+        returned.isSome() && ts.isReturnStatement(returned.value)
+          ? Option.fromUndefined(returned.value.expression)
+          : returned
+      let index: number = 0
       for (const entry of elements) {
-        const item = entry.item
-        const scope = new Map(target.bindings)
-        if (parameter && item) scope.set(parameter,[item])
-        const matches = (expression:ts.Expression) =>
-          this.matches(expression,scope,seen,position,entry.position,parameter,data[entry.position])
+        const item: Option<CallTarget> = entry.item
+        const scope: Map<ts.Declaration, readonly CallTarget[]> = new Map(target.bindings)
+        if (parameter.isSome() && item.isSome()) scope.set(parameter.value, [item.value])
+        const matches = (expression: ts.Expression): Option<boolean> =>
+          this.matches(
+            expression,
+            scope,
+            seen,
+            position,
+            entry.position,
+            parameter,
+            Option.fromUndefined(data[entry.position]),
+          )
         if (!filter) {
-          let selected = body
-          if (value && ts.isConditionalExpression(value)) {
-            const result = matches(value.condition)
-            if (result !== undefined) selected = result ? value.whenTrue : value.whenFalse
+          let selected: ts.ConciseBody = body.value
+          if (value.isSome() && ts.isConditionalExpression(value.value)) {
+            const truth: Option<boolean> = matches(value.value.condition)
+            if (truth.isSome())
+              selected = truth.value ? value.value.whenTrue : value.value.whenFalse
           }
-          for (const mapped of this.returned(selected,scope,new Set(seen)))
-            result.push({...mapped,elementIndex:entry.position})
-        } else if (item) {
-          if (value && ts.isExpression(value) && matches(value) === false) continue
-          result.push({...item,elementIndex:index})
+          for (const mapped of this.returned(selected, scope, new Set(seen)))
+            result.push({ ...mapped, elementIndex: entry.position })
+        } else if (item.isSome()) {
+          if (value.isSome() && ts.isExpression(value.value) && !matches(value.value).getOr(true))
+            continue
+          result.push({ ...item.value, elementIndex: index })
         }
         index++
       }
@@ -811,75 +1426,134 @@ export class CallTargets {
     return result
   }
 
-  private matches(condition:ts.Expression,bindings:Bindings,seen:Set<ts.Expression>,
-    position:ts.ParameterDeclaration|undefined,index:string|number,
-    parameter:ts.ParameterDeclaration|undefined,element:ts.Expression|undefined):boolean|undefined {
-    const test = Expression.memberExpression(condition)
-    if (ts.isPrefixUnaryExpression(test) && test.operator===ts.SyntaxKind.ExclamationToken) {
-      const value = this.matches(test.operand,bindings,seen,position,index,parameter,element)
-      return value === undefined ? undefined : !value
-    }
-    if (!ts.isBinaryExpression(test)) return this.conditions.evaluate(test)
-    const op = test.operatorToken.kind
-    if (op===ts.SyntaxKind.AmpersandAmpersandToken || op===ts.SyntaxKind.BarBarToken) {
-      const left=this.matches(test.left,bindings,seen,position,index,parameter,element)
-      const right=this.matches(test.right,bindings,seen,position,index,parameter,element)
-      if (op===ts.SyntaxKind.AmpersandAmpersandToken) {
-        if (left===false||right===false) return false
-        return left===true&&right===true ? true : undefined
+  private matches(
+    condition: ts.Expression,
+    bindings: Bindings,
+    seen: Visited,
+    position: Option<ts.ParameterDeclaration>,
+    index: NonNullable<CallTarget['entryKey']>,
+    parameter: Option<ts.ParameterDeclaration>,
+    element: Option<ts.Expression>,
+  ): Option<boolean> {
+    const test: ts.Expression = Expression.memberExpression(condition)
+    if (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken)
+      return this.matches(test.operand, bindings, seen, position, index, parameter, element).map(
+        (value: boolean): boolean => !value,
+      )
+    if (!ts.isBinaryExpression(test)) return this.truthOf(test)
+    const op: ts.SyntaxKind = test.operatorToken.kind
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) {
+      const left: Option<boolean> = this.matches(
+        test.left,
+        bindings,
+        seen,
+        position,
+        index,
+        parameter,
+        element,
+      )
+      const right: Option<boolean> = this.matches(
+        test.right,
+        bindings,
+        seen,
+        position,
+        index,
+        parameter,
+        element,
+      )
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+        if (!left.getOr(true) || !right.getOr(true)) return Option.Some(false)
+        return left.getOr(false) && right.getOr(false) ? Option.Some(true) : Option.None()
       }
-      if (left===true||right===true) return true
-      return left===false&&right===false ? false : undefined
+      if (left.getOr(false) || right.getOr(false)) return Option.Some(true)
+      return !left.getOr(true) && !right.getOr(true) ? Option.Some(false) : Option.None()
     }
-    const literal = (arg:ts.Expression) => {
-      const symbol = this.checker.getSymbolAtLocation(arg)?.valueDeclaration
-      if (position && symbol === position) return index
-      const input = parameter && element && symbol === parameter ? element : arg
-      const type = this.checker.getTypeAtLocation(input)
-      return type.isStringLiteral() ? type.value : Expression.number(input,this.checker)
+    const literal = (arg: ts.Expression): Option<NonNullable<CallTarget['entryKey']>> => {
+      const symbol: Option<ts.Declaration> = this.declarationOf(arg)
+      if (position.isSome() && symbol.isSome() && symbol.value === position.value)
+        return Option.Some(index)
+      const input: ts.Expression =
+        parameter.isSome() &&
+        element.isSome() &&
+        symbol.isSome() &&
+        symbol.value === parameter.value
+          ? element.value
+          : arg
+      const type: ts.Type = this.checker.getTypeAtLocation(input)
+      return type.isStringLiteral() ? Option.Some(type.value) : this.numberOf(input)
     }
-    const a = literal(test.left)
-    const b = literal(test.right)
-    if (typeof a==='number' && typeof b==='number') return FlowConditions.compare(a,b,op)
-    if (op !== ts.SyntaxKind.EqualsEqualsEqualsToken && op !== ts.SyntaxKind.ExclamationEqualsEqualsToken) return
-    if (a !== undefined && b !== undefined) return (a === b) === (op === ts.SyntaxKind.EqualsEqualsEqualsToken)
-    const left = this.resolve(test.left,bindings,new Set(seen))
-    const right = this.resolve(test.right,bindings,new Set(seen))
-    if (left.length !== 1 || right.length !== 1) return
-    const same = left[0]?.declaration === right[0]?.declaration && left[0]?.bindingSite === right[0]?.bindingSite &&
+    const a: Option<NonNullable<CallTarget['entryKey']>> = literal(test.left)
+    const b: Option<NonNullable<CallTarget['entryKey']>> = literal(test.right)
+    if (a.isSome() && b.isSome() && typeof a.value === 'number' && typeof b.value === 'number')
+      return Option.fromUndefined(FlowConditions.compare(a.value, b.value, op))
+    if (
+      op !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+      op !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+    )
+      return Option.None()
+    const equality: boolean = op === ts.SyntaxKind.EqualsEqualsEqualsToken
+    if (a.isSome() && b.isSome()) return Option.Some((a.value === b.value) === equality)
+    const left: readonly CallTarget[] = this.resolve(test.left, bindings, new Set(seen))
+    const right: readonly CallTarget[] = this.resolve(test.right, bindings, new Set(seen))
+    if (left.length !== 1 || right.length !== 1) return Option.None()
+    const same: boolean =
+      left[0]?.declaration === right[0]?.declaration &&
+      left[0]?.bindingSite === right[0]?.bindingSite &&
       left[0]?.creation === right[0]?.creation
-    return same === (op === ts.SyntaxKind.EqualsEqualsEqualsToken)
+    return Option.Some(same === equality)
   }
 
+  /** @fallback A bound value without recorded paths forms a single path from its targets. */
   private initialElements(
     expression: ts.Expression,
     bindings: Bindings,
-    seen: Set<ts.Expression>,
-  ): Sequence[] {
-    const list = this.signatures.value(expression)
+    seen: Visited,
+  ): MutableList<Sequence> {
+    const list: ts.Expression = this.signatures.value(expression)
     if (seen.has(list)) return []
     if (ts.isIdentifier(list)) {
-      const declaration = this.checker.getSymbolAtLocation(list)?.valueDeclaration
-      const bound=declaration && bindings.get(declaration)
-      if (bound) return this.boundSequences.get(bound) ?? [this.slots(bound)]
-      const rest=ArrayEdit.rest(list)
-      if (rest?.owner.initializer)
-        return this.sequences(rest.owner.initializer,bindings,new Set(seen).add(list)).map(state=>state.slice(rest.offset))
+      const bound: Option<readonly CallTarget[]> = this.declarationOf(list).flatMap(
+        (declaration: ts.Declaration): Option<readonly CallTarget[]> =>
+          Option.fromUndefined(bindings.get(declaration)),
+      )
+      if (bound.isSome()) return this.boundSequences.get(bound.value) ?? [this.slots(bound.value)]
+      const rest: Option<NonNullable<ReturnType<typeof ArrayEdit.rest>>> = Option.fromUndefined(
+        ArrayEdit.rest(list),
+      )
+      if (rest.isSome()) {
+        const initializer: Option<ts.Expression> = Option.fromUndefined(
+          rest.value.owner.initializer,
+        )
+        if (initializer.isSome())
+          return this.sequences(initializer.value, bindings, new Set(seen).add(list)).map(
+            (state: Sequence): Sequence => state.slice(rest.value.offset),
+          )
+      }
       return [[]]
     }
     if (!ts.isArrayLiteralExpression(list)) return [[]]
     seen.add(list)
-    return this.sequenceItems(list.elements,bindings,seen)
+    return this.sequenceItems(list.elements, bindings, seen)
   }
 
-  private sequenceItems(items:readonly ts.Expression[],bindings:Bindings,seen:Set<ts.Expression>):Sequence[] {
-    let paths:Sequence[] = [[]]
+  private sequenceItems(
+    items: readonly ts.Expression[],
+    bindings: Bindings,
+    seen: Visited,
+  ): MutableList<Sequence> {
+    let paths: MutableList<Sequence> = [[]]
     for (const item of items) {
       if (ts.isSpreadElement(item)) {
-        const parts = this.sequences(item.expression, bindings, new Set(seen))
-        paths = paths.flatMap(state=>parts.map(part=>state.concat(part)))
+        const parts: MutableList<Sequence> = this.sequences(
+          item.expression,
+          bindings,
+          new Set(seen),
+        )
+        paths = paths.flatMap((state: Sequence): Sequence[] =>
+          parts.map((part: Sequence): Sequence => state.concat(part)),
+        )
       } else {
-        const group = this.slot(item,bindings,seen)
+        const group: CallTarget[] = this.slot(item, bindings, seen)
         for (const state of paths) state.push(group)
       }
     }
@@ -887,431 +1561,788 @@ export class CallTargets {
   }
 
   private arrayMethod(call: ts.CallExpression): boolean {
-    const access = call.expression
+    const access: ts.LeftHandSideExpression = call.expression
     if (!ts.isPropertyAccessExpression(access)) return false
-    const signature = this.checker.getResolvedSignature(call)?.declaration
-    const type = this.checker.getTypeAtLocation(access.expression)
-    return !!signature && this.program.isSourceFileDefaultLibrary(signature.getSourceFile()) &&
-        (this.checker.isArrayType(type) || this.checker.isTupleType(type))
+    const signature: Option<ts.Node> = Option.fromUndefined(
+      this.checker.getResolvedSignature(call)?.declaration,
+    )
+    const type: ts.Type = this.checker.getTypeAtLocation(access.expression)
+    return (
+      signature.isSome() &&
+      this.program.isSourceFileDefaultLibrary(signature.value.getSourceFile()) &&
+      (this.checker.isArrayType(type) || this.checker.isTupleType(type))
+    )
+  }
+
+  private identify(value: ts.Expression): Identity {
+    const type: ts.Type = this.checker.getTypeAtLocation(value)
+    if (type.isStringLiteral() || type.isNumberLiteral())
+      return this.intern(this.literalIdentities, type.value, Option.Some(type.value))
+    const symbol: Option<ts.Symbol> = Option.fromUndefined(this.checker.getSymbolAtLocation(value))
+    return symbol.isSome()
+      ? this.intern(this.symbolIdentities, symbol.value, Option.None())
+      : this.intern(this.expressionIdentities, value, Option.None())
+  }
+
+  /** @fallback The first occurrence of a key creates its identity. */
+  private intern<K>(cache: IdentityCache<K>, key: K, literal: Identity['literal']): Identity {
+    const identity: Identity = cache.get(key) ?? { literal }
+    cache.set(key, identity)
+    return identity
   }
 
   private keyed(
-    receiver: ts.Expression, use: ts.Expression, bindings: Bindings,
-    seen: Set<ts.Expression>, key?: ts.Expression,
-  ): readonly CallTarget[] | undefined {
-    const collection = this.source(receiver)
-    if (!ts.isNewExpression(collection) || !ts.isVariableDeclaration(collection.parent)) return
-    const type = this.checker.getTypeAtLocation(collection).getSymbol()
-    if (!type || !['Map','Set'].includes(type.name) ||
-        !type.declarations?.some(d => this.program.isSourceFileDefaultLibrary(d.getSourceFile()))) return
-    const block = collection.parent.parent.parent.parent
-    if (!ts.isBlock(block) && !ts.isSourceFile(block)) return
-    const identity = (input: ts.Expression): string | number | ts.Symbol | ts.Expression => {
-      const value = this.signatures.value(input)
-      const literal = this.checker.getTypeAtLocation(value)
-      if (literal.isStringLiteral() || literal.isNumberLiteral()) return literal.value
-      return this.checker.getSymbolAtLocation(value) ?? value
-    }
-    const lookup = key && identity(key)
-    const different = new Set<ReturnType<typeof identity>>()
-    const equal = new Set<ReturnType<typeof identity>>()
-    if (lookup !== undefined) {
-      equal.add(lookup)
-      for (const guard of this.conditions.required(use,block)) {
-        const condition = Expression.memberExpression(guard.condition)
+    receiver: ts.Expression,
+    use: ts.Expression,
+    bindings: Bindings,
+    seen: Visited,
+    key: Option<ts.Expression>,
+  ): Option<readonly CallTarget[]> {
+    const collection: ts.Expression = this.source(receiver)
+    if (!ts.isNewExpression(collection) || !ts.isVariableDeclaration(collection.parent))
+      return Option.None()
+    const type: Option<ts.Symbol> = Option.fromUndefined(
+      this.checker.getTypeAtLocation(collection).getSymbol(),
+    )
+    if (
+      type.isNone() ||
+      !['Map', 'Set'].includes(type.value.name) ||
+      type.value.declarations?.some((item: ts.Declaration): boolean =>
+        this.isLibraryDeclaration(item),
+      ) !== true
+    )
+      return Option.None()
+    const block: ts.Node = collection.parent.parent.parent.parent
+    if (!ts.isBlock(block) && !ts.isSourceFile(block)) return Option.None()
+    const identity = (input: ts.Expression): Identity => this.identify(this.signatures.value(input))
+    const lookup: Option<Identity> = key.map(identity)
+    const different: Set<Identity> = new Set()
+    const equal: Set<Identity> = new Set()
+    if (lookup.isSome()) {
+      equal.add(lookup.value)
+      for (const guard of this.conditions.required(use, block)) {
+        const condition: ts.Expression = Expression.memberExpression(guard.condition)
         if (!ts.isBinaryExpression(condition)) continue
-        const op = condition.operatorToken.kind
-        if (op !== ts.SyntaxKind.EqualsEqualsEqualsToken && op !== ts.SyntaxKind.ExclamationEqualsEqualsToken) continue
-        const a = identity(condition.left)
-        const b = identity(condition.right)
-        if (a !== lookup && b !== lookup) continue
-        const matches = (op === ts.SyntaxKind.EqualsEqualsEqualsToken) === guard.truth
-        const other = a === lookup ? b : a
+        const op: ts.SyntaxKind = condition.operatorToken.kind
+        if (
+          op !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+          op !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+        )
+          continue
+        const a: Identity = identity(condition.left)
+        const b: Identity = identity(condition.right)
+        if (a !== lookup.value && b !== lookup.value) continue
+        const matches: boolean = (op === ts.SyntaxKind.EqualsEqualsEqualsToken) === guard.truth
+        const other: Identity = a === lookup.value ? b : a
         if (matches) equal.add(other)
         else different.add(other)
       }
     }
-    const possible = (candidate:ReturnType<typeof identity>):boolean =>
-      lookup === undefined || equal.has(candidate) || (!different.has(candidate) &&
-        (typeof lookup === 'object' || typeof candidate === 'object'))
-    const initial = this.keyedEntries(collection,this.readSite(collection,use),identity,new Set(),equal)
-    return initial.filter(entry=>possible(entry.key))
-      .flatMap(entry => this.resolve(entry.value, bindings, new Set(seen).add(collection)).map(target=>
-        typeof entry.key==='object'?target:{...target,entryKey:entry.key}))
+    const possible = (candidate: Identity): boolean =>
+      lookup.isNone() ||
+      equal.has(candidate) ||
+      (!different.has(candidate) && (lookup.value.literal.isNone() || candidate.literal.isNone()))
+    const initial: MutableList<KeyedEntry> = this.keyedEntries(
+      collection,
+      this.readSite(collection, use),
+      identity,
+      new Set(),
+      equal,
+    )
+    return Option.Some(
+      initial
+        .filter((entry: KeyedEntry): boolean => possible(entry.key))
+        .flatMap((entry: KeyedEntry): CallTarget[] =>
+          this.resolve(entry.value, bindings, new Set(seen).add(collection)).map(
+            (target: CallTarget): CallTarget => {
+              const literal: Identity['literal'] = entry.key.literal
+              return literal.isSome() ? { ...target, entryKey: literal.value } : target
+            },
+          ),
+        ),
+    )
   }
 
-  private keyedEntries<K>(
-    collection: ts.NewExpression, use: ts.Node, identity: (input:ts.Expression)=>K,
-    visited: Set<ts.Expression>, equal:ReadonlySet<K>,
-  ): {key:K; value:ts.Expression}[] {
+  private keyedEntries(
+    collection: ts.NewExpression,
+    use: ts.Node,
+    identity: (input: ts.Expression) => Identity,
+    visited: Visited,
+    equal: ReadonlySet<Identity>,
+  ): MutableList<KeyedEntry> {
     if (visited.has(collection) || !ts.isVariableDeclaration(collection.parent)) return []
     visited.add(collection)
-    const block = collection.parent.parent.parent.parent
+    const block: ts.Node = collection.parent.parent.parent.parent
     if (!ts.isBlock(block) && !ts.isSourceFile(block)) return []
-    const type = this.checker.getTypeAtLocation(collection).getSymbol()
-    const initial: {key:K; value:ts.Expression}[] = []
-    const first = collection.arguments?.[0]
-    const seed = first && this.signatures.value(first)
-    if (first && seed && ts.isNewExpression(seed))
-      initial.push(...this.keyedEntries(seed,first,identity,visited,equal))
-    if (seed && ts.isArrayLiteralExpression(seed)) {
-      for (const value of seed.elements) {
-        if (type?.name === 'Set') initial.push({key:identity(value), value})
-        else if (ts.isArrayLiteralExpression(value) && value.elements[0] && value.elements[1])
-          initial.push({key:identity(value.elements[0]), value:value.elements[1]})
+    const type: Option<ts.Symbol> = Option.fromUndefined(
+      this.checker.getTypeAtLocation(collection).getSymbol(),
+    )
+    const initial: KeyedEntry[] = []
+    const first: Option<ts.Expression> = Option.fromUndefined(collection.arguments?.[0])
+    const seed: Option<ts.Expression> = first.map(
+      (value: ts.Expression): ts.Expression => this.signatures.value(value),
+    )
+    if (first.isSome() && seed.isSome() && ts.isNewExpression(seed.value))
+      initial.push(...this.keyedEntries(seed.value, first.value, identity, visited, equal))
+    if (seed.isSome() && ts.isArrayLiteralExpression(seed.value)) {
+      for (const value of seed.value.elements) {
+        if (type.isSome() && type.value.name === 'Set')
+          initial.push({ key: identity(value), value })
+        else if (ts.isArrayLiteralExpression(value)) {
+          const key: Option<ts.Expression> = Option.fromUndefined(value.elements[0])
+          const item: Option<ts.Expression> = Option.fromUndefined(value.elements[1])
+          if (key.isSome() && item.isSome())
+            initial.push({ key: identity(key.value), value: item.value })
+        }
       }
     }
-    return this.replay(block, collection, use, initial, (state, op) => {
-      if (!ts.isCallExpression(op) || !ts.isPropertyAccessExpression(op.expression) ||
-          this.source(op.expression.expression) !== collection) return
-      const name = op.expression.name.text
-      if (name === 'clear') state.splice(0)
-      const item = op.arguments[0]
-      if (!item || !['add','set','delete'].includes(name)) return
-      const current = identity(this.source(item))
-      const previous=state.findIndex(entry=>entry.key===current)
-      // A definite write or deletion of the queried key supersedes all earlier candidates.
-      if (equal.has(current)) state.splice(0)
-      else for (let i = state.length - 1; i >= 0; i--)
-        if (state[i]?.key === current) state.splice(i,1)
-      const position=previous<0?state.length:previous
-      if (name === 'set' && op.arguments[1]) state.splice(position,0,{key:current,value:this.source(op.arguments[1])})
-      if (name === 'add') state.splice(position,0,{key:current,value:this.source(item)})
-    },(left,right) => [...new Set([...left,...right])])
+    return this.replay(
+      block,
+      collection,
+      use,
+      initial,
+      (state: MutableList<KeyedEntry>, op: ts.Expression): void => {
+        if (
+          !ts.isCallExpression(op) ||
+          !ts.isPropertyAccessExpression(op.expression) ||
+          this.source(op.expression.expression) !== collection
+        )
+          return
+        const name: string = op.expression.name.text
+        if (name === 'clear') state.splice(0)
+        const item: Option<ts.Expression> = Option.fromUndefined(op.arguments[0])
+        if (item.isNone() || !['add', 'set', 'delete'].includes(name)) return
+        const current: Identity = identity(this.source(item.value))
+        const previous: number = state.findIndex(
+          (entry: KeyedEntry): boolean => entry.key === current,
+        )
+        // A definite write or deletion of the queried key supersedes all earlier candidates.
+        if (equal.has(current)) state.splice(0)
+        else
+          for (let i: number = state.length - 1; i >= 0; i--)
+            if (state[i]?.key === current) state.splice(i, 1)
+        const position: number = previous < 0 ? state.length : previous
+        const assigned: Option<ts.Expression> = Option.fromUndefined(op.arguments[1])
+        if (name === 'set' && assigned.isSome())
+          state.splice(position, 0, { key: current, value: this.source(assigned.value) })
+        if (name === 'add')
+          state.splice(position, 0, { key: current, value: this.source(item.value) })
+      },
+      (left: readonly KeyedEntry[], right: readonly KeyedEntry[]): MutableList<KeyedEntry> => [
+        ...new Set([...left, ...right]),
+      ],
+      Option.None(),
+      Option.None(),
+    )
   }
 
-  private entryValues(binding:ts.BindingElement,loop:ts.ForOfStatement,read:ts.Expression,
-    bindings:Bindings,seen:Set<ts.Expression>):readonly CallTarget[] {
-    const pattern=binding.parent
-    if (!ts.isArrayBindingPattern(pattern) || pattern.elements[1]!==binding) return []
-    const iterable=this.source(loop.expression)
-    const receiver=ts.isCallExpression(iterable) && ts.isPropertyAccessExpression(iterable.expression) &&
-      iterable.expression.name.text==='entries' ? iterable.expression.expression : iterable
-    const map=this.source(receiver)
-    if (!ts.isNewExpression(map) || this.checker.getTypeAtLocation(map).getSymbol()?.name!=='Map') return []
-    const key=pattern.elements[0]
-    const identity=(value:ts.Expression)=>{
-      const type=this.checker.getTypeAtLocation(value)
-      return type.isStringLiteral()||type.isNumberLiteral()?type.value:this.checker.getSymbolAtLocation(value)??value
-    }
-    const guards=this.conditions.required(read,loop)
-    const controls=ts.isBlock(loop.statement)?loop.statement.statements:[loop.statement]
-    const entries=this.keyedEntries(map,loop,identity,new Set(),new Set())
-    const reachable:CallTarget[]=[]
+  private entryValues(
+    binding: ts.BindingElement,
+    loop: ts.ForOfStatement,
+    read: ts.Expression,
+    bindings: Bindings,
+    seen: Visited,
+  ): readonly CallTarget[] {
+    const pattern: ts.BindingPattern = binding.parent
+    if (!ts.isArrayBindingPattern(pattern) || pattern.elements[1] !== binding) return []
+    const iterable: ts.Expression = this.source(loop.expression)
+    const receiver: ts.Expression =
+      ts.isCallExpression(iterable) &&
+      ts.isPropertyAccessExpression(iterable.expression) &&
+      iterable.expression.name.text === 'entries'
+        ? iterable.expression.expression
+        : iterable
+    const map: ts.Expression = this.source(receiver)
+    if (!ts.isNewExpression(map) || this.checker.getTypeAtLocation(map).getSymbol()?.name !== 'Map')
+      return []
+    const key: Option<ts.ArrayBindingElement> = Option.fromUndefined(pattern.elements[0])
+    const identity = (value: ts.Expression): Identity => this.identify(value)
+    const guards: readonly Guard[] = this.conditions.required(read, loop)
+    const controls: readonly ts.Statement[] = this.bodyStatements(loop.statement)
+    const entries: MutableList<KeyedEntry> = this.keyedEntries(
+      map,
+      loop,
+      identity,
+      new Set(),
+      new Set(),
+    )
+    const reachable: CallTarget[] = []
     for (const entry of entries) {
-      const test=(condition:ts.Expression):boolean|undefined=>{
-        if (!key || !ts.isBindingElement(key) || !ts.isBinaryExpression(condition)) return
-        const op=condition.operatorToken.kind
-        if (op!==ts.SyntaxKind.EqualsEqualsEqualsToken && op!==ts.SyntaxKind.ExclamationEqualsEqualsToken) return
-        const a=this.checker.getSymbolAtLocation(condition.left)?.valueDeclaration
-        const b=this.checker.getSymbolAtLocation(condition.right)?.valueDeclaration
-        if (a!==key && b!==key) return
-        const other=identity(a===key?condition.right:condition.left)
-        if (typeof other==='object' || typeof entry.key==='object') return
-        return (entry.key===other)===(op===ts.SyntaxKind.EqualsEqualsEqualsToken)
+      const test = (condition: ts.Expression): Option<boolean> => {
+        if (key.isNone() || !ts.isBindingElement(key.value) || !ts.isBinaryExpression(condition))
+          return Option.None()
+        const op: ts.SyntaxKind = condition.operatorToken.kind
+        if (
+          op !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+          op !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+        )
+          return Option.None()
+        const a: boolean =
+          this.checker.getSymbolAtLocation(condition.left)?.valueDeclaration === key.value
+        const b: boolean =
+          this.checker.getSymbolAtLocation(condition.right)?.valueDeclaration === key.value
+        if (!a && !b) return Option.None()
+        const other: Identity = identity(a ? condition.right : condition.left)
+        if (other.literal.isNone() || entry.key.literal.isNone()) return Option.None()
+        return Option.Some((entry.key === other) === (op === ts.SyntaxKind.EqualsEqualsEqualsToken))
       }
-      let skip=false
-      let stop=false
+      let skip: boolean = false
+      let stop: boolean = false
       for (const part of controls) {
         if (!ts.isIfStatement(part)) continue
-        const value=test(part.expression)
-        if (value===undefined) continue
-        const selected=value?part.thenStatement:part.elseStatement
-        const action=selected && ts.isBlock(selected)?selected.statements.at(-1):selected
-        if (!action) continue
-        stop=ts.isBreakStatement(action)||ts.isReturnStatement(action)||ts.isThrowStatement(action)
-        if (stop||ts.isContinueStatement(action)) {
-          skip=action.end<=read.pos
+        const value: Option<boolean> = test(part.expression)
+        if (value.isNone()) continue
+        const selected: Option<ts.Statement> = Option.fromUndefined(
+          value.value ? part.thenStatement : part.elseStatement,
+        )
+        const action: Option<ts.Statement> =
+          selected.isSome() && ts.isBlock(selected.value)
+            ? Option.fromUndefined(selected.value.statements.at(-1))
+            : selected
+        if (action.isNone()) continue
+        stop =
+          ts.isBreakStatement(action.value) ||
+          ts.isReturnStatement(action.value) ||
+          ts.isThrowStatement(action.value)
+        if (stop || ts.isContinueStatement(action.value)) {
+          skip = action.value.end <= read.pos
           break
         }
       }
-      if (!skip && guards.every(({condition,truth})=>(test(condition)??truth)===truth))
-        reachable.push(...this.resolve(entry.value,bindings,new Set(seen)))
+      if (
+        !skip &&
+        guards.every(
+          (guard: Guard): boolean => test(guard.condition).getOr(guard.truth) === guard.truth,
+        )
+      )
+        reachable.push(...this.resolve(entry.value, bindings, new Set(seen)))
       if (stop) break
     }
     return reachable
   }
 
   private mapValue(
-    call: ts.CallExpression, bindings: Bindings, seen: Set<ts.Expression>,
-  ): readonly CallTarget[] | undefined {
-    const access = call.expression
-    if (ts.isPropertyAccessExpression(access) && access.name.text === 'get' && call.arguments[0])
-      return this.keyed(access.expression, call, bindings, seen, call.arguments[0])
+    call: ts.CallExpression,
+    bindings: Bindings,
+    seen: Visited,
+  ): Option<readonly CallTarget[]> {
+    const access: ts.LeftHandSideExpression = call.expression
+    const key: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
+    if (ts.isPropertyAccessExpression(access) && access.name.text === 'get' && key.isSome())
+      return this.keyed(access.expression, call, bindings, seen, key)
+    return Option.None()
   }
 
   public knownSelection(expression: ts.Expression): boolean {
-    const value = Expression.memberExpression(expression)
-    let receiver:ts.Expression
-    if (ts.isElementAccessExpression(value)) receiver=value.expression
-    else if (ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) &&
-        ['at','pop','shift','find','findLast'].includes(value.expression.name.text) && this.arrayMethod(value))
-      receiver=value.expression.expression
+    const value: ts.Expression = Expression.memberExpression(expression)
+    let receiver: ts.Expression
+    if (ts.isElementAccessExpression(value)) receiver = value.expression
+    else if (
+      ts.isCallExpression(value) &&
+      ts.isPropertyAccessExpression(value.expression) &&
+      ['at', 'pop', 'shift', 'find', 'findLast'].includes(value.expression.name.text) &&
+      this.arrayMethod(value)
+    )
+      receiver = value.expression.expression
     else {
       if (!ts.isIdentifier(value)) return false
-      const local = this.checker.getSymbolAtLocation(value)?.valueDeclaration
-      if (!local || !ts.isVariableDeclaration(local) || !ts.isVariableDeclarationList(local.parent) ||
-          !ts.isForOfStatement(local.parent.parent)) return false
-      receiver=local.parent.parent.expression
+      const found: Option<ts.Declaration> = this.declarationOf(value)
+      if (found.isNone()) return false
+      const local: ts.Declaration = found.value
+      if (
+        !ts.isVariableDeclaration(local) ||
+        !ts.isVariableDeclarationList(local.parent) ||
+        !ts.isForOfStatement(local.parent.parent)
+      )
+        return false
+      receiver = local.parent.parent.expression
     }
     return this.knownCollection(receiver)
   }
 
-  private knownCollection(receiver:ts.Expression):boolean {
-    const source = this.source(receiver)
+  /** @fallback A type without a symbol is not a known keyed collection. */
+  private knownCollection(receiver: ts.Expression): boolean {
+    const source: ts.Expression = this.source(receiver)
     if (ts.isArrayLiteralExpression(source)) return true
-    if (ts.isNewExpression(source)) return ['Map','Set'].includes(this.checker.getTypeAtLocation(source).getSymbol()?.name ?? '')
-    if (!ts.isCallExpression(source) || !ts.isPropertyAccessExpression(source.expression)) return false
-    const declaration = this.checker.getResolvedSignature(source)?.declaration
-    return !!declaration && this.program.isSourceFileDefaultLibrary(declaration.getSourceFile()) &&
-      ['slice','splice','map','filter','concat','values','from','reverse','toReversed','fill','copyWithin'].includes(source.expression.name.text)
+    if (ts.isNewExpression(source))
+      return ['Map', 'Set'].includes(this.checker.getTypeAtLocation(source).getSymbol()?.name ?? '')
+    if (!ts.isCallExpression(source) || !ts.isPropertyAccessExpression(source.expression))
+      return false
+    const declaration: Option<ts.Node> = Option.fromUndefined(
+      this.checker.getResolvedSignature(source)?.declaration,
+    )
+    return (
+      declaration.isSome() &&
+      this.program.isSourceFileDefaultLibrary(declaration.value.getSourceFile()) &&
+      [
+        'slice',
+        'splice',
+        'map',
+        'filter',
+        'concat',
+        'values',
+        'from',
+        'reverse',
+        'toReversed',
+        'fill',
+        'copyWithin',
+      ].includes(source.expression.name.text)
+    )
   }
 
-  public iteration(call: ts.CallExpression, bindings: Bindings): readonly CallTarget[] | undefined {
-    const access = call.expression
+  public iteration(
+    call: ts.CallExpression,
+    bindings: Bindings,
+  ): ReturnType<Option<readonly CallTarget[]>['toUndefined']> {
+    const access: ts.LeftHandSideExpression = call.expression
     if (!ts.isPropertyAccessExpression(access)) return
-    const signature = this.checker.getResolvedSignature(call)?.declaration
-    if (!signature || !this.program.isSourceFileDefaultLibrary(signature.getSourceFile())) return
-    const type = this.checker.getTypeAtLocation(access.expression)
-    const method = access.name.text
-    const owner = type.getSymbol()?.name
-    const keyed = owner === 'Map' || owner === 'Set' || owner === 'WeakMap' || owner === 'WeakSet'
-    if (keyed && ['set','add','has','get','delete'].includes(method)) return []
+    const signature: Option<ts.Node> = Option.fromUndefined(
+      this.checker.getResolvedSignature(call)?.declaration,
+    )
+    if (
+      signature.isNone() ||
+      !this.program.isSourceFileDefaultLibrary(signature.value.getSourceFile())
+    )
+      return
+    const type: ts.Type = this.checker.getTypeAtLocation(access.expression)
+    const method: string = access.name.text
+    const owner: Option<string> = Option.fromUndefined(type.getSymbol()?.name)
+    const keyed: boolean =
+      owner.isSome() && ['Map', 'Set', 'WeakMap', 'WeakSet'].includes(owner.value)
+    if (keyed && ['set', 'add', 'has', 'get', 'delete'].includes(method)) return []
     if (keyed ? method !== 'forEach' : !this.arrayMethod(call)) return
-    if (['push','unshift','splice','fill','includes','indexOf','lastIndexOf','concat','with'].includes(method)) return []
-    if (!['forEach','map','flatMap','filter','every','some','find','findIndex','findLast','findLastIndex'].includes(method)) return
-    const callback = call.arguments[0]
-    if (!callback) return
-    if (!keyed && !type.getNumberIndexType()?.getNonNullableType().getCallSignatures().length) return
-    const paths = this.sequences(access.expression, bindings, new Set())
-    if (!paths.some(state=>state.some(group=>group.length)) && !this.knownCollection(access.expression)) return
-    return paths.flatMap(state=>this.traverse(method,callback,bindings,this.indexed(state),access.expression)
-      .map(step=>step.target))
+    if (
+      [
+        'push',
+        'unshift',
+        'splice',
+        'fill',
+        'includes',
+        'indexOf',
+        'lastIndexOf',
+        'concat',
+        'with',
+      ].includes(method)
+    )
+      return []
+    if (
+      ![
+        'forEach',
+        'map',
+        'flatMap',
+        'filter',
+        'every',
+        'some',
+        'find',
+        'findIndex',
+        'findLast',
+        'findLastIndex',
+      ].includes(method)
+    )
+      return
+    const callback: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
+    if (callback.isNone()) return
+    if (!keyed && !this.holdsCallables(type)) return
+    const paths: MutableList<Sequence> = this.sequences(access.expression, bindings, new Set())
+    if (
+      !paths.some((state: Sequence): boolean =>
+        state.some((group: readonly CallTarget[]): boolean => group.length > 0),
+      ) &&
+      !this.knownCollection(access.expression)
+    )
+      return
+    return paths.flatMap((state: Sequence): CallTarget[] =>
+      this.traverse(
+        method,
+        callback.value,
+        bindings,
+        this.indexed(state),
+        access.expression,
+        Option.None(),
+      ).map((step: TraversalStep): CallTarget => step.target),
+    )
   }
 
-  /** One entry per reachable callback invocation, in the actual traversal direction. */
-  private traverse(method:string, callback:ts.Expression, bindings:Bindings, elements:readonly CallTarget[],
-    receiver:ts.Expression, output?:CallTarget[][]) {
-    const reverse = method === 'findLast' || method === 'findLastIndex'
-    const list=this.arrayIdentity(receiver)
-    const shortCircuit = ['some','every','find','findIndex','findLast','findLastIndex'].includes(method)
-    const steps: {target:CallTarget; element:CallTarget; result:boolean|undefined}[] = []
+  /**
+   * One entry per reachable callback invocation, in the actual traversal direction.
+   * @fallback Elements without a map key are identified by their position.
+   */
+  private traverse(
+    method: string,
+    callback: ts.Expression,
+    bindings: Bindings,
+    elements: readonly CallTarget[],
+    receiver: ts.Expression,
+    output: Option<Sequence>,
+  ): readonly TraversalStep[] {
+    const reverse: boolean = method === 'findLast' || method === 'findLastIndex'
+    const list: ts.Expression = this.arrayIdentity(receiver)
+    const shortCircuit: boolean = [
+      'some',
+      'every',
+      'find',
+      'findIndex',
+      'findLast',
+      'findLastIndex',
+    ].includes(method)
+    const steps: TraversalStep[] = []
     for (const target of this.resolve(callback, bindings)) {
-      const [parameter,index] = target.declaration.parameters.filter(p=>
-        !ts.isIdentifier(p.name) || p.name.text !== 'this')
-      const body = target.declaration.body
-      const last = body && ts.isBlock(body) ? body.statements.at(-1) : body
-      const predicate = last && ts.isReturnStatement(last) ? last.expression : last
-      if (shortCircuit && predicate && ts.isExpression(predicate) &&
-          this.conditions.evaluate(predicate)===undefined) {
-        const fact=this.conditions.test(predicate)
-        if (fact) {
-          for (const value of [true,false])
-            steps.push(...this.conditions.assuming(fact.symbol,value,()=>this.traverse(method,callback,bindings,elements,receiver)))
+      const parameters: readonly ts.ParameterDeclaration[] = this.valueParameters(
+        target.declaration,
+      )
+      const parameter: Option<ts.ParameterDeclaration> = Option.fromUndefined(parameters[0])
+      const index: Option<ts.ParameterDeclaration> = Option.fromUndefined(parameters[1])
+      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      const last: Option<ts.Node> =
+        body.isSome() && ts.isBlock(body.value)
+          ? Option.fromUndefined(body.value.statements.at(-1))
+          : body
+      const predicate: Option<ts.Node> =
+        last.isSome() && ts.isReturnStatement(last.value)
+          ? Option.fromUndefined(last.value.expression)
+          : last
+      if (
+        shortCircuit &&
+        predicate.isSome() &&
+        ts.isExpression(predicate.value) &&
+        this.truthOf(predicate.value).isNone()
+      ) {
+        const fact: Option<Fact> = this.factOf(predicate.value)
+        if (fact.isSome()) {
+          for (const value of [true, false])
+            steps.push(
+              ...this.conditions.assuming(fact.value.symbol, value, (): readonly TraversalStep[] =>
+                this.traverse(method, callback, bindings, elements, receiver, Option.None()),
+              ),
+            )
           return steps
         }
       }
-      const slots=this.slots(elements)
-      const limit=slots.length
-      const update=this.editor(list,bindings,new Set([list]))
-      for (let cursor=0;cursor<limit;cursor++) {
-        const position=reverse?limit-1-cursor:cursor
-        const group=slots[position]
-        if (!group?.length) continue
-        let stop=shortCircuit
-        for (const element of group) {
-          const scope = new Map(target.bindings)
-          if (parameter) scope.set(parameter,[element])
-          const test = (expression:ts.Expression) =>
-            this.matches(expression,scope,new Set(),index,element.entryKey ?? position,parameter,undefined)
-          const result = predicate && ts.isExpression(predicate) ? test(predicate) : undefined
-          steps.push({target:{...target,bindings:scope,test},element,result})
-          if (body && group.length===1) this.applyBody(body,slots,update,test)
-          if (result !== (method !== 'every')) stop=false
+      const slots: Sequence = this.slots(elements)
+      const limit: number = slots.length
+      const update: SlotEditor = this.editor(list, bindings, new Set([list]))
+      for (let cursor: number = 0; cursor < limit; cursor++) {
+        const position: number = reverse ? limit - 1 - cursor : cursor
+        const group: Option<CallTarget[]> = Option.fromUndefined(slots[position])
+        if (group.isNone() || group.value.length === 0) continue
+        let stop: boolean = shortCircuit
+        for (const element of group.value) {
+          const scope: Map<ts.Declaration, readonly CallTarget[]> = new Map(target.bindings)
+          if (parameter.isSome()) scope.set(parameter.value, [element])
+          const key: NonNullable<CallTarget['entryKey']> = element.entryKey ?? position
+          const test = (expression: ts.Expression): ReturnType<NonNullable<CallTarget['test']>> =>
+            this.matches(expression, scope, new Set(), index, key, parameter, Option.None())
+          const result: Option<boolean> =
+            predicate.isSome() && ts.isExpression(predicate.value)
+              ? test(predicate.value)
+              : Option.None()
+          steps.push({ target: { ...target, bindings: scope, test }, element, result })
+          if (body.isSome() && group.value.length === 1)
+            this.applyBody(body.value, slots, update, test)
+          if (result.isNone() || result.value !== (method !== 'every')) stop = false
         }
         if (stop) break
       }
-      if (output) output.splice(0,output.length,...slots)
+      if (output.isSome()) output.value.splice(0, output.value.length, ...slots)
     }
     return steps
   }
 
+  /** @fallback A shorthand local without a binding has no known targets. */
   private shorthand(
     property: ts.ShorthandPropertyAssignment,
     bindings: Bindings,
-    seen: Set<ts.Expression>,
+    seen: Visited,
   ): readonly CallTarget[] {
-    const local = this.checker.getShorthandAssignmentValueSymbol(property)?.valueDeclaration
-    if (!local) return []
-    if (ts.isVariableDeclaration(local) && local.initializer)
-      return this.resolve(local.initializer, bindings, new Set(seen))
-    if (ts.isFunctionDeclaration(local)) return [{declaration: local, bindings}]
+    const found: Option<ts.Declaration> = Option.fromUndefined(
+      this.checker.getShorthandAssignmentValueSymbol(property)?.valueDeclaration,
+    )
+    if (found.isNone()) return []
+    const local: ts.Declaration = found.value
+    if (ts.isVariableDeclaration(local)) {
+      const initializer: Option<ts.Expression> = Option.fromUndefined(local.initializer)
+      if (initializer.isSome()) return this.resolve(initializer.value, bindings, new Set(seen))
+    }
+    if (ts.isFunctionDeclaration(local)) return [{ declaration: local, bindings }]
     return bindings.get(local) ?? []
   }
 
+  /** @fallback A construction without an argument list passes no arguments. */
   public receiverBindings(receiver: ts.Expression, caller: Bindings): Bindings {
-    const value = this.signatures.value(receiver)
-    if (value.kind === ts.SyntaxKind.ThisKeyword || value.kind === ts.SyntaxKind.SuperKeyword) return caller
+    const value: ts.Expression = this.signatures.value(receiver)
+    if (value.kind === ts.SyntaxKind.ThisKeyword || value.kind === ts.SyntaxKind.SuperKeyword)
+      return caller
     const bindings: Bindings = new Map()
     if (!ts.isNewExpression(value)) return bindings
-    const signature = this.checker.getResolvedSignature(value)?.declaration
-    if (!signature || !ts.isConstructorDeclaration(signature)) return bindings
-    const declaration = this.implementation(signature)
-    if (!declaration) return bindings
-    return this.bind({declaration, bindings}, value.arguments ?? [], caller, new Set([value]))
+    const signature: Option<ts.Node> = Option.fromUndefined(
+      this.checker.getResolvedSignature(value)?.declaration,
+    )
+    if (signature.isNone() || !ts.isConstructorDeclaration(signature.value)) return bindings
+    const declaration: Option<ts.FunctionLikeDeclaration> = this.implementationOf(signature.value)
+    if (declaration.isNone()) return bindings
+    return this.bind(
+      { declaration: declaration.value, bindings },
+      value.arguments ?? [],
+      caller,
+      new Set([value]),
+    )
   }
 
+  /** @fallback A destructuring element without a property name reads the field named like its binding. */
   public resolve(
     expression: ts.Expression,
     bindings: Bindings,
-    seen = new Set<ts.Expression>(),
+    seen: Visited = new Set<ts.Expression>(),
   ): readonly CallTarget[] {
-    const value = Expression.memberExpression(expression)
+    const value: ts.Expression = Expression.memberExpression(expression)
     if (seen.has(value)) return []
     seen.add(value)
-    if (ts.isBinaryExpression(value) && value.operatorToken.kind===ts.SyntaxKind.CommaToken)
-      return this.resolve(value.right,bindings,seen)
+    if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.CommaToken)
+      return this.resolve(value.right, bindings, seen)
     if (ts.isConditionalExpression(value)) {
-      const truth=this.conditions.evaluate(value.condition)
-      if (truth!==undefined) return this.resolve(truth?value.whenTrue:value.whenFalse,bindings,seen)
-      return [...this.resolve(value.whenTrue, bindings, seen), ...this.resolve(value.whenFalse, bindings, seen)]
+      const truth: Option<boolean> = this.truthOf(value.condition)
+      if (truth.isSome())
+        return this.resolve(truth.value ? value.whenTrue : value.whenFalse, bindings, seen)
+      return [
+        ...this.resolve(value.whenTrue, bindings, seen),
+        ...this.resolve(value.whenFalse, bindings, seen),
+      ]
     }
-    if (ts.isBinaryExpression(value) && value.operatorToken.kind===ts.SyntaxKind.QuestionQuestionToken) {
-      const input=Expression.memberExpression(value.left)
-      const fallback=()=>this.resolve(value.right,bindings,new Set(seen))
+    if (
+      ts.isBinaryExpression(value) &&
+      value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      const input: ts.Expression = Expression.memberExpression(value.left)
+      const fallback = (): readonly CallTarget[] =>
+        this.resolve(value.right, bindings, new Set(seen))
       if (ts.isElementAccessExpression(input)) {
-        const index=Expression.number(input.argumentExpression,this.checker)
-        if (index!==undefined) return this.sequences(input.expression,bindings,new Set(seen)).flatMap(state=>{
-          const group=state[index]
-          return group?.length ? group : fallback()
-        })
+        const index: Option<number> = this.numberOf(input.argumentExpression)
+        if (index.isSome())
+          return this.sequences(input.expression, bindings, new Set(seen)).flatMap(
+            (state: Sequence): readonly CallTarget[] => {
+              const group: Option<CallTarget[]> = Option.fromUndefined(state[index.value])
+              return group.isSome() && group.value.length > 0 ? group.value : fallback()
+            },
+          )
       }
-      if (ts.isCallExpression(input) && ts.isPropertyAccessExpression(input.expression) &&
-          ['pop','shift','at','find','findLast'].includes(input.expression.name.text) && this.arrayMethod(input)) {
-        const stored=this.returnedElements.get(input)
-        const paths=stored?[stored]:this.arrayResult(input,input.expression,bindings,new Set(seen))
-        return paths.flatMap(state=>{
-          const targets=state.flat()
-          return targets.length ? targets : fallback()
-        })
+      if (
+        ts.isCallExpression(input) &&
+        ts.isPropertyAccessExpression(input.expression) &&
+        ['pop', 'shift', 'at', 'find', 'findLast'].includes(input.expression.name.text) &&
+        this.arrayMethod(input)
+      ) {
+        return this.removedPaths(input, input.expression, bindings, seen).flatMap(
+          (state: Sequence): readonly CallTarget[] => {
+            const targets: CallTarget[] = state.flat()
+            return targets.length > 0 ? targets : fallback()
+          },
+        )
       }
-      const left=this.resolve(value.left,bindings,seen)
-      if (left.length) return left
-      return this.resolve(value.right,bindings,seen)
+      const left: readonly CallTarget[] = this.resolve(value.left, bindings, seen)
+      if (left.length > 0) return left
+      return this.resolve(value.right, bindings, seen)
     }
     if (ts.isArrowFunction(value) || ts.isFunctionExpression(value))
       return [{ declaration: value, bindings }]
 
     if (ts.isElementAccessExpression(value)) {
-      const elements = this.elements(value.expression, bindings, new Set(seen))
-      if (!elements.length && this.knownSelection(value)) return []
-      if (elements.length) {
-        const index = Expression.number(value.argumentExpression,this.checker)
-        return index===undefined ? elements : elements.filter(item => item.elementIndex === index)
+      const elements: readonly CallTarget[] = this.elements(
+        value.expression,
+        bindings,
+        new Set(seen),
+      )
+      if (elements.length === 0 && this.knownSelection(value)) return []
+      if (elements.length > 0) {
+        const index: Option<number> = this.numberOf(value.argumentExpression)
+        return index.isNone()
+          ? elements
+          : elements.filter((item: CallTarget): boolean => item.elementIndex === index.value)
       }
     }
     if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value)) {
-      const results = this.memberTargets(value, value.expression, this.signatures.members(value), bindings, seen)
-      if (results.length) return results
+      const results: CallTarget[] = this.memberTargets(
+        value,
+        value.expression,
+        this.signatures.members(value),
+        bindings,
+        seen,
+      )
+      if (results.length > 0) return results
     }
-    const symbol = this.checker.getSymbolAtLocation(value)
-    const declaration = symbol && (symbol.flags & ts.SymbolFlags.Alias
-      ? this.checker.getAliasedSymbol(symbol) : symbol).valueDeclaration
-    if (declaration) {
-      const selected=bindings.get(declaration)
-      if (selected) return selected
-      if (ts.isParameter(declaration)) return bindings.get(declaration) ?? []
+    const found: Option<ts.Declaration> = Option.fromUndefined(
+      this.checker.getSymbolAtLocation(value),
+    ).flatMap(
+      (symbol: ts.Symbol): Option<ts.Declaration> =>
+        Option.fromUndefined(
+          ((symbol.flags & ts.SymbolFlags.Alias) !== 0
+            ? this.checker.getAliasedSymbol(symbol)
+            : symbol
+          ).valueDeclaration,
+        ),
+    )
+    if (found.isSome()) {
+      const declaration: ts.Declaration = found.value
+      const selected: Option<readonly CallTarget[]> = Option.fromUndefined(
+        bindings.get(declaration),
+      )
+      if (selected.isSome()) return selected.value
+      if (ts.isParameter(declaration)) return []
       if (ts.isBindingElement(declaration)) {
-        const bound = bindings.get(declaration)
-        if (bound) return bound
-        const pattern = declaration.parent
-        const owner = pattern.parent
-        if (ts.isVariableDeclaration(owner) && ts.isVariableDeclarationList(owner.parent) &&
-            ts.isForOfStatement(owner.parent.parent))
-          return this.entryValues(declaration,owner.parent.parent,value,bindings,seen)
-        if (ts.isVariableDeclaration(owner) && owner.initializer) {
-          const receiver = this.signatures.value(owner.initializer)
-          const name = declaration.propertyName ?? declaration.name
-          const key = ts.isArrayBindingPattern(pattern) ? String(pattern.elements.indexOf(declaration)) :
-            ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined
-          if (key !== undefined) {
+        const pattern: ts.BindingPattern = declaration.parent
+        const owner: ts.Node = pattern.parent
+        if (
+          ts.isVariableDeclaration(owner) &&
+          ts.isVariableDeclarationList(owner.parent) &&
+          ts.isForOfStatement(owner.parent.parent)
+        )
+          return this.entryValues(declaration, owner.parent.parent, value, bindings, seen)
+        const initializer: Option<ts.Expression> = Option.fromUndefined(declaration.initializer)
+        if (ts.isVariableDeclaration(owner)) {
+          const source: Option<ts.Expression> = Option.fromUndefined(owner.initializer)
+          if (source.isSome()) {
+            const receiver: ts.Expression = this.signatures.value(source.value)
+            const name: ts.Node = declaration.propertyName ?? declaration.name
+            let key: Option<string> = Option.None()
             if (ts.isArrayBindingPattern(pattern))
-              return this.destructure(this.sequences(owner.initializer,bindings,seen),declaration,Number(key),bindings,seen)
-            const symbol = this.checker.getTypeAtLocation(receiver).getProperty(key)
-            const targets = this.memberTargets(value, receiver, this.signatures.declarations(symbol), bindings, seen)
-            if (declaration.initializer && this.usesDefault(declaration,bindings))
-              return [...targets,...this.resolve(declaration.initializer,bindings,new Set(seen))]
-            if (targets.length) return targets
+              key = Option.Some(String(pattern.elements.indexOf(declaration)))
+            else if (ts.isIdentifier(name) || ts.isStringLiteralLike(name))
+              key = Option.Some(name.text)
+            if (key.isSome()) {
+              if (ts.isArrayBindingPattern(pattern))
+                return this.destructure(
+                  this.sequences(source.value, bindings, seen),
+                  declaration,
+                  Number(key.value),
+                  bindings,
+                  seen,
+                )
+              const members: readonly ts.Declaration[] = this.signatures.declarations(
+                this.checker.getTypeAtLocation(receiver).getProperty(key.value),
+              )
+              const targets: CallTarget[] = this.memberTargets(
+                value,
+                receiver,
+                members,
+                bindings,
+                seen,
+              )
+              if (initializer.isSome() && this.usesDefault(declaration, bindings))
+                return [...targets, ...this.resolve(initializer.value, bindings, new Set(seen))]
+              if (targets.length > 0) return targets
+            }
           }
         }
-        return declaration.initializer ? this.resolve(declaration.initializer, bindings, seen) : []
+        return initializer.isSome() ? this.resolve(initializer.value, bindings, seen) : []
       }
-      if (ts.isVariableDeclaration(declaration) && ts.isVariableDeclarationList(declaration.parent) &&
-          ts.isForOfStatement(declaration.parent.parent)) {
-        return this.loopElements(declaration.parent.parent,bindings,seen,value)
+      if (
+        ts.isVariableDeclaration(declaration) &&
+        ts.isVariableDeclarationList(declaration.parent) &&
+        ts.isForOfStatement(declaration.parent.parent)
+      ) {
+        return this.loopElements(declaration.parent.parent, bindings, seen, value)
       }
       if (ts.isVariableDeclaration(declaration))
-        return this.signatures.valuesAt(declaration, value).flatMap(input => this.resolve(input, bindings, seen))
+        return this.signatures
+          .valuesAt(declaration, value)
+          .flatMap((input: ts.Expression): readonly CallTarget[] =>
+            this.resolve(input, bindings, seen),
+          )
       if (ts.isPropertyAssignment(declaration))
         return this.resolve(declaration.initializer, bindings, seen)
       if (!ts.isAccessor(declaration)) {
-        const implementation = this.implementation(declaration)
-        if (implementation) return [{ declaration: implementation, bindings }]
+        const implementation: Option<ts.FunctionLikeDeclaration> =
+          this.implementationOf(declaration)
+        if (implementation.isSome()) return [{ declaration: implementation.value, bindings }]
       }
     }
-    if (ts.isCallExpression(value)) {
-      const storedResult=this.returnedElements.get(value)
-      if (storedResult) return storedResult.flat()
-      if (ts.isPropertyAccessExpression(value.expression) &&
-          ['pop','shift','at','find','findLast'].includes(value.expression.name.text) && this.arrayMethod(value))
-        return this.arrayResult(value,value.expression,bindings,seen).flat(2)
-      const stored = this.mapValue(value, bindings, seen)
-      if (stored) return stored
-      const member = this.functionMember(value)
-      if (member?.name.text === 'bind')
-        return this.resolve(member.expression, bindings, seen).map(target =>
-          ({...target, bindingSite:value, bound: [...(target.bound ?? []), ...value.arguments.slice(1)]}))
-      const results: CallTarget[] = []
-      for (const target of this.resolve(value.expression, bindings, seen)) {
-        const body = target.declaration.body
-        if (!body) continue
-        const captured = this.bind(target, value.arguments, bindings, seen)
-        const returned=this.atInvocation(body,value,()=>this.conditions.withArguments(target.declaration,value.arguments,()=>
-          this.returned(body,captured,seen)))
-        for (const item of returned) {
-          const allocation=item.bindingSite ?? item.declaration
-          const local=allocation.getSourceFile()===body.getSourceFile() &&
-            body.pos<=allocation.pos && allocation.end<=body.end
-          results.push(local?{...item,creation:value}:item)
-        }
-      }
-      return results
-    }
+    if (ts.isCallExpression(value)) return this.callResult(value, bindings, seen)
     const targets: CallTarget[] = []
     for (const signature of this.checker.getTypeAtLocation(value).getCallSignatures()) {
-      const implementation = signature.declaration && this.implementation(signature.declaration)
-      if (implementation && !ts.isAccessor(implementation)) targets.push({declaration: implementation, bindings})
-      else if (signature.declaration && ts.isCallSignatureDeclaration(signature.declaration))
-        for (const candidate of this.signatures.resolve(signature.declaration)) {
-          const fn = this.implementation(candidate)
-          if (fn) targets.push({declaration: fn, bindings})
+      const declared: Option<ts.Node> = Option.fromUndefined(signature.declaration)
+      if (declared.isNone()) continue
+      const implementation: Option<ts.FunctionLikeDeclaration> = this.implementationOf(
+        declared.value,
+      )
+      if (implementation.isSome() && !ts.isAccessor(implementation.value))
+        targets.push({ declaration: implementation.value, bindings })
+      else if (ts.isCallSignatureDeclaration(declared.value))
+        for (const candidate of this.signatures.resolve(declared.value)) {
+          const fn: Option<ts.FunctionLikeDeclaration> = this.implementationOf(candidate)
+          if (fn.isSome()) targets.push({ declaration: fn.value, bindings })
         }
     }
     return targets
   }
 
+  /** @fallback A result without a binding site is allocated by its declaration. */
+  private callResult(
+    value: ts.CallExpression,
+    bindings: Bindings,
+    seen: Visited,
+  ): readonly CallTarget[] {
+    const storedResult: Option<Sequence> = Option.fromUndefined(this.returnedElements.get(value))
+    if (storedResult.isSome()) return storedResult.value.flat()
+    if (
+      ts.isPropertyAccessExpression(value.expression) &&
+      ['pop', 'shift', 'at', 'find', 'findLast'].includes(value.expression.name.text) &&
+      this.arrayMethod(value)
+    )
+      return this.arrayResult(value, value.expression, bindings, seen).flat(2)
+    const stored: Option<readonly CallTarget[]> = this.mapValue(value, bindings, seen)
+    if (stored.isSome()) return stored.value
+    const member: Option<ts.PropertyAccessExpression> = Option.fromUndefined(
+      this.functionMember(value),
+    )
+    if (member.isSome() && member.value.name.text === 'bind')
+      return this.resolve(member.value.expression, bindings, seen).map(
+        (target: CallTarget): CallTarget => ({
+          ...target,
+          bindingSite: value,
+          bound: [...Option.fromUndefined(target.bound).getOr([]), ...value.arguments.slice(1)],
+        }),
+      )
+    const results: CallTarget[] = []
+    for (const target of this.resolve(value.expression, bindings, seen)) {
+      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      if (body.isNone()) continue
+      const captured: Bindings = this.bind(target, value.arguments, bindings, seen)
+      const returned: readonly CallTarget[] = this.atInvocation(
+        body.value,
+        value,
+        (): readonly CallTarget[] =>
+          this.conditions.withArguments(
+            target.declaration,
+            value.arguments,
+            (): readonly CallTarget[] => this.returned(body.value, captured, seen),
+          ),
+      )
+      for (const item of returned) {
+        const allocation: ts.Node = item.bindingSite ?? item.declaration
+        const local: boolean =
+          allocation.getSourceFile() === body.value.getSourceFile() &&
+          body.value.pos <= allocation.pos &&
+          allocation.end <= body.value.end
+        results.push(local ? { ...item, creation: value } : item)
+      }
+    }
+    return results
+  }
+
+  /** @fallback A member unbound on its receiver may still be bound in the caller. */
   private memberTargets(
     use: ts.Expression,
     receiver: ts.Expression,
     members: readonly ts.Declaration[],
     bindings: Bindings,
-    seen: Set<ts.Expression>,
+    seen: Visited,
   ): CallTarget[] {
     const results: CallTarget[] = []
-    const scope = this.receiverBindings(receiver, bindings)
+    const scope: Bindings = this.receiverBindings(receiver, bindings)
     for (const member of members) {
-      const bound = scope.get(member) ?? bindings.get(member)
-      if (bound) results.push(...bound)
+      const bound: Option<readonly CallTarget[]> = Option.fromUndefined(
+        scope.get(member) ?? bindings.get(member),
+      )
+      if (bound.isSome()) results.push(...bound.value)
       else if (ts.isPropertyDeclaration(member)) {
         for (const input of this.signatures.valuesAt(member, use))
           results.push(...this.resolve(input, scope, seen))
@@ -1319,38 +2350,61 @@ export class CallTargets {
         results.push(...this.resolve(member.initializer, bindings, seen))
       } else if (ts.isShorthandPropertyAssignment(member)) {
         results.push(...this.shorthand(member, bindings, seen))
-      } else if (ts.isGetAccessorDeclaration(member) && member.body) {
-        results.push(...this.returned(member.body, scope, seen))
+      } else if (ts.isGetAccessorDeclaration(member) && this.declaredBody(member).isSome()) {
+        results.push(
+          ...this.declaredBody(member)
+            .map((body: ts.ConciseBody): CallTarget[] => this.returned(body, scope, seen))
+            .getOr([]),
+        )
       } else {
-        const declaration = this.implementation(member)
-        if (declaration && !ts.isSetAccessorDeclaration(declaration) &&
-            !results.some(target => target.declaration === declaration))
-          results.push({declaration, bindings: ts.isClassLike(declaration.parent) ? scope : bindings})
+        const declaration: Option<ts.FunctionLikeDeclaration> = this.implementationOf(member)
+        if (
+          declaration.isSome() &&
+          !ts.isSetAccessorDeclaration(declaration.value) &&
+          !results.some((target: CallTarget): boolean => target.declaration === declaration.value)
+        )
+          results.push({
+            declaration: declaration.value,
+            bindings: ts.isClassLike(declaration.value.parent) ? scope : bindings,
+          })
       }
     }
     return results
   }
 
-  private returned(body: ts.ConciseBody, captured: Bindings, seen: Set<ts.Expression>): CallTarget[] {
+  private returned(body: ts.ConciseBody, captured: Bindings, seen: Visited): CallTarget[] {
     const results: CallTarget[] = []
-    this.returns(body,input=>results.push(...this.resolve(input,captured,new Set(seen))))
+    this.returns(body, (input: ts.Expression): void => {
+      results.push(...this.resolve(input, captured, new Set(seen)))
+    })
     return results
   }
 
-  private returns(body:ts.ConciseBody,read:(value:ts.Expression)=>void):void {
-    if (!ts.isBlock(body)) return read(body)
+  private returns(body: ts.ConciseBody, read: (value: ts.Expression) => void): void {
+    if (!ts.isBlock(body)) {
+      read(body)
+      return
+    }
     const visit = (node: ts.Node): void => {
       if (ts.isFunctionLike(node)) return
-      if (!ts.isReturnStatement(node)) return ts.forEachChild(node,visit)
-      const value=node.expression
-      if (!value) return
-      const guards=this.conditions.required(node,body)
-      const branch=(index:number):void=>{
-        const guard=guards[index]
-        if (!guard) return read(value)
-        const known=this.conditions.evaluate(guard.condition)
-        if (known===undefined || known===guard.truth)
-          this.conditions.when(guard.condition,guard.truth,()=>branch(index+1))
+      if (!ts.isReturnStatement(node)) {
+        ts.forEachChild(node, visit)
+        return
+      }
+      const value: Option<ts.Expression> = Option.fromUndefined(node.expression)
+      if (value.isNone()) return
+      const guards: readonly Guard[] = this.conditions.required(node, body)
+      const branch = (index: number): void => {
+        const guard: Option<Guard> = Option.fromUndefined(guards[index])
+        if (guard.isNone()) {
+          read(value.value)
+          return
+        }
+        const known: Option<boolean> = this.truthOf(guard.value.condition)
+        if (known.isNone() || known.value === guard.value.truth)
+          this.conditions.when(guard.value.condition, guard.value.truth, (): void =>
+            branch(index + 1),
+          )
       }
       branch(0)
     }

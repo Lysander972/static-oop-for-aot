@@ -1,3 +1,4 @@
+import type { ReviewRange } from '../analysis/JsDocExempt.js'
 import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 import { Expression } from '../analysis/Expression.js'
@@ -17,18 +18,28 @@ export class AccessRules {
     'getOwnPropertySymbols',
   ])
 
-  public static listSubscripts(program: ts.Program, source: ts.SourceFile, report: (position: number, message: string) => void): void {
+  public static listSubscripts(
+    program: ts.Program,
+    source: ts.SourceFile,
+    report: (position: number, message: string) => void,
+  ): void {
     const checker: ts.TypeChecker = program.getTypeChecker()
     new ArrayLengths(checker, report).check(source)
-    const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    const visit = (node: ts.Node): void => {
       if (ts.isArrayLiteralExpression(node)) {
         if (node.elements.some(ts.isOmittedExpression))
           report(node.getStart(source), '数组字面量不能跳过元素。')
       }
-      if (ts.isNewExpression(node) && node.arguments?.length === 1 &&
-          checker.getTypeAtLocation(node.expression).getSymbol()?.name === 'ArrayConstructor') {
-        const size = node.arguments[0]
-        if (size && AccessRules.isNumericIndex(checker.getTypeAtLocation(size), checker))
+      if (
+        ts.isNewExpression(node) &&
+        node.arguments?.length === 1 &&
+        checker.getTypeAtLocation(node.expression).getSymbol()?.name === 'ArrayConstructor'
+      ) {
+        const size: Option<ts.Expression> = Option.fromUndefined(node.arguments[0])
+        if (
+          size.isSome() &&
+          AccessRules.isNumericIndex(checker.getTypeAtLocation(size.value), checker)
+        )
           report(node.getStart(source), '禁止按长度构造空洞数组，请显式初始化元素。')
       }
       if (ts.isElementAccessExpression(node)) {
@@ -75,9 +86,7 @@ export class AccessRules {
 
   private static isList(type: ts.Type, program: ts.Program): boolean {
     const checker: ts.TypeChecker = program.getTypeChecker()
-    const constraint: Option<ts.Type> = Option.fromUndefined(
-      checker.getBaseConstraintOfType(type),
-    )
+    const constraint: Option<ts.Type> = Option.fromUndefined(checker.getBaseConstraintOfType(type))
     if (constraint.isSome() && constraint.value !== type)
       return AccessRules.isList(constraint.value, program)
     if (type.isUnion())
@@ -103,13 +112,14 @@ export class AccessRules {
     )
   }
 
+  /** @fallback A shorthand binding uses its own name. */
   public static isRuntimeReflection(
     node: ts.Node,
     sourceFile: ts.SourceFile,
     getChecker: (source: ts.SourceFile) => ts.TypeChecker,
-    moduleBoundaries: readonly { start: number; end: number }[] = [],
+    moduleBoundaries: readonly ReviewRange[] = [],
   ): boolean {
-    if (StaticDispatch.violates(node, () => getChecker(sourceFile))) return true
+    if (StaticDispatch.violates(node, (): ts.TypeChecker => getChecker(sourceFile))) return true
     if (ts.isForInStatement(node) || ts.isDeleteExpression(node)) return true
     if (ts.isBinaryExpression(node))
       return (
@@ -119,7 +129,7 @@ export class AccessRules {
     if (ts.isElementAccessExpression(node)) {
       const key: ts.Expression = Expression.memberExpression(node.argumentExpression)
       if (ts.isNumericLiteral(key) || AccessRules.isProtocolKey(key)) return false
-      const checker = getChecker(sourceFile)
+      const checker: ts.TypeChecker = getChecker(sourceFile)
       return !AccessRules.isNumericIndex(
         checker.getTypeAtLocation(node.argumentExpression),
         checker,
@@ -140,30 +150,41 @@ export class AccessRules {
     }
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
       const binding: ts.Node = node.parent.parent
-      const name = node.propertyName ?? node.name
+      const initial: Option<ts.Expression> = ts.isVariableDeclaration(binding)
+        ? Option.fromUndefined(binding.initializer)
+        : Option.None()
+      const name: ts.Node = node.propertyName ?? node.name
       return (
         (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) &&
         AccessRules.objectReflection.has(name.text) &&
-        ts.isVariableDeclaration(binding) &&
-        !!binding.initializer &&
-        AccessRules.isObjectConstructor(binding.initializer, getChecker(sourceFile))
+        initial.isSome() &&
+        AccessRules.isObjectConstructor(initial.value, getChecker(sourceFile))
       )
     }
     // Decorator factories are already checked by import identity on the decorator.
     // Inspecting the factory type here asks TypeScript to serialize an invalid decorator signature.
     if ((ts.isCallExpression(node) && !ts.isDecorator(node.parent)) || ts.isNewExpression(node)) {
-      const owner = getChecker(sourceFile).getTypeAtLocation(node.expression).getSymbol()
-      if (owner?.name === 'FunctionConstructor' &&
-          owner.declarations?.some(d => d.getSourceFile().isDeclarationFile)) return true
+      const owner: Option<ts.Symbol> = Option.fromUndefined(
+        getChecker(sourceFile).getTypeAtLocation(node.expression).getSymbol(),
+      )
+      if (
+        owner.isSome() &&
+        owner.value.name === 'FunctionConstructor' &&
+        owner.value.declarations?.some(
+          (d: ts.Declaration): boolean => d.getSourceFile().isDeclarationFile,
+        ) === true
+      )
+        return true
     }
+    if (!ts.isCallExpression(node)) return false
+    const specifier: Option<ts.Expression> = Option.fromUndefined(node.arguments[0])
     return (
-      ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
       !moduleBoundaries.some(
-        (range): boolean => node.pos >= range.start && node.end <= range.end,
+        (range: ReviewRange): boolean => node.pos >= range.start && node.end <= range.end,
       ) &&
-      !!node.arguments[0] &&
-      !ts.isStringLiteralLike(Expression.memberExpression(node.arguments[0]))
+      specifier.isSome() &&
+      !ts.isStringLiteralLike(Expression.memberExpression(specifier.value))
     )
   }
 
@@ -181,8 +202,7 @@ export class AccessRules {
       Expression.memberExpression,
     )
     const missing: boolean = operands.some(
-      (operand: ts.Expression): boolean =>
-        ts.isIdentifier(operand) && operand.text === 'undefined',
+      (operand: ts.Expression): boolean => ts.isIdentifier(operand) && operand.text === 'undefined',
     )
     const capability: boolean = operands.some(
       (operand: ts.Expression): boolean =>
@@ -208,12 +228,17 @@ export class AccessRules {
         ts.isImportDeclaration(statement) &&
         ts.isStringLiteral(statement.moduleSpecifier) &&
         statement.moduleSpecifier.text === '@eslint-community/eslint-utils' &&
-        !!statement.importClause?.namedBindings &&
-        ts.isNamedImports(statement.importClause.namedBindings) &&
-        statement.importClause.namedBindings.elements.some(
-          (item: ts.ImportSpecifier): boolean =>
-            item.name.text === key.text && (item.propertyName ?? item.name).text === key.text,
-        ),
+        Option.fromUndefined(statement.importClause?.namedBindings)
+          .map(
+            (bindings: ts.NamedImportBindings): boolean =>
+              ts.isNamedImports(bindings) &&
+              bindings.elements.some(
+                (item: ts.ImportSpecifier): boolean =>
+                  item.name.text === key.text &&
+                  Option.fromUndefined(item.propertyName).getOr(item.name).text === key.text,
+              ),
+          )
+          .getOr(false),
     )
   }
 
@@ -243,9 +268,11 @@ export class AccessRules {
   }
 
   private static isObjectConstructor(input: ts.Expression, checker: ts.TypeChecker): boolean {
-    const expression = Expression.constant(input, checker)
-    const type = checker.getTypeAtLocation(expression).getSymbol()
-    if (type) return type.name === 'ObjectConstructor'
+    const expression: ts.Expression = Expression.constant(input, checker)
+    const type: Option<ts.Symbol> = Option.fromUndefined(
+      checker.getTypeAtLocation(expression).getSymbol(),
+    )
+    if (type.isSome()) return type.value.name === 'ObjectConstructor'
     return ts.isIdentifier(expression)
       ? expression.text === 'Object'
       : ts.isPropertyAccessExpression(expression) &&

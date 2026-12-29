@@ -28,6 +28,26 @@ function lint(source, settings = {}) {
   return linter.verify(source, staticOop({ typed: false, ...settings }), 'sample.ts')
 }
 
+test('strict equality includes null checks and exported variables obey top-level restrictions', () => {
+  const text = [
+    'const local: number = 1',
+    'export const exposed: number = 1',
+    'class C { public static f(a: number, b: number): void {',
+    '  if (a == b) return',
+    '  if (a != b) return',
+    '  if (a == null) return',
+    '  if (a != null) return',
+    '  if (a === b) return',
+    '  if (a !== b) return',
+    '} }',
+  ].join('\n')
+  for (const settings of [{}, { rules: 'all' }]) {
+    const result = lint(text, settings)
+    assert.deepEqual(result.filter(m => m.ruleId === 'eqeqeq').map(m => [m.line,m.severity]), [[4,2],[5,2],[6,2],[7,2]])
+    assert.deepEqual(select('declarations',result).map(m => m.line), [1,2])
+  }
+})
+
 test('fully typed arrows forbid a duplicate binding type', () => {
   const allowed = 'const read = (): number => 1'
   const rejected = 'const read: () => number = (): number => 1'
