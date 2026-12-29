@@ -28,6 +28,25 @@ export interface PluginOptions {
 }
 
 type Report = (position: number, message: string) => void
+interface TypeScriptServices {
+  readonly program?: ts.Program
+  readonly esTreeNodeToTSNodeMap: { get(node: object): ts.Node }
+  readonly tsNodeToESTreeNodeMap: { get(node: ts.Node): Rule.Node }
+}
+
+/** @externalInput ESLint supplies parser services from the configured parser. */
+function parserServices(context: Rule.RuleContext): TypeScriptServices {
+  const services: unknown = context.sourceCode.parserServices
+  if (!isTypeScriptServices(services)) throw new TypeError(context.id + ' requires the TypeScript parser.')
+  return services
+}
+
+/** @externalInput Validate the two AST maps provided by the TypeScript parser. */
+function isTypeScriptServices(value: unknown): value is TypeScriptServices {
+  return typeof value === 'object' && value !== null &&
+    'esTreeNodeToTSNodeMap' in value && 'tsNodeToESTreeNodeMap' in value
+}
+
 type Check = (source: ts.SourceFile, report: Report, context: Rule.RuleContext) => void
 
 function sourceRule(description: string, check: Check): Rule.RuleModule {
@@ -36,7 +55,7 @@ function sourceRule(description: string, check: Check): Rule.RuleModule {
     create(context) {
       return {
         Program() {
-          const source: ts.SourceFile = context.sourceCode.parserServices.esTreeNodeToTSNodeMap.get(context.sourceCode.ast)
+          const source = parserServices(context).esTreeNodeToTSNodeMap.get(context.sourceCode.ast).getSourceFile()
           check(
             source,
             (position, message) => {
@@ -63,7 +82,7 @@ function syntaxRule(...restrictions: RestrictedSelector[]): Rule.RuleModule {
 }
 
 function typed(context: Rule.RuleContext): ts.Program {
-  const program = context.sourceCode.parserServices.program
+  const program = parserServices(context).program
   if (!program) throw new TypeError(context.id + ' requires TypeScript type information.')
   return program
 }
@@ -88,7 +107,7 @@ export function createPlugin(options: PluginOptions) {
   const typeRule = (selector: string, description: string): Rule.RuleModule => ({
     meta: {type: 'problem', docs: {description}, schema: []},
     create(context) {
-      const nodes = context.sourceCode.parserServices.esTreeNodeToTSNodeMap
+      const nodes = parserServices(context).esTreeNodeToTSNodeMap
       let exempt: ReturnType<typeof ranges> | undefined
       return {
         [selector](node: Rule.Node) {
@@ -110,7 +129,7 @@ export function createPlugin(options: PluginOptions) {
       return {
         externalInputs: rule === StyleRule.Unknown ? ranges(file, options.externalInputTag) : [],
         isRuntimeReflection: node => {
-          const services = context.sourceCode.parserServices
+          const services = parserServices(context)
           if (file === source && ts.isDecorator(node)) {
             return !isThrows(node, local => {
               const reference = services.tsNodeToESTreeNodeMap.get(local)

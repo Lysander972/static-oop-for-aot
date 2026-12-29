@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { Option } from '@bloodyowl/boxed'
 import { Expression } from '../analysis/Expression.js'
 import { StaticDispatch } from '../analysis/StaticDispatch.js'
+import { ArrayLengths } from './ArrayLengths.js'
 
 export class AccessRules {
   private constructor() {}
@@ -18,7 +19,18 @@ export class AccessRules {
 
   public static listSubscripts(program: ts.Program, source: ts.SourceFile, report: (position: number, message: string) => void): void {
     const checker: ts.TypeChecker = program.getTypeChecker()
+    new ArrayLengths(checker, report).check(source)
     const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+      if (ts.isArrayLiteralExpression(node)) {
+        if (node.elements.some(ts.isOmittedExpression))
+          report(node.getStart(source), '数组字面量不能跳过元素。')
+      }
+      if (ts.isNewExpression(node) && node.arguments?.length === 1 &&
+          checker.getTypeAtLocation(node.expression).getSymbol()?.name === 'ArrayConstructor') {
+        const size = node.arguments[0]
+        if (size && AccessRules.isNumericIndex(checker.getTypeAtLocation(size), checker))
+          report(node.getStart(source), '禁止按长度构造空洞数组，请显式初始化元素。')
+      }
       if (ts.isElementAccessExpression(node)) {
         const key: ts.Expression = Expression.memberExpression(node.argumentExpression)
         const type: ts.Type = checker.getTypeAtLocation(node.argumentExpression)
@@ -123,7 +135,7 @@ export class AccessRules {
       return (
         ['hasOwnProperty', 'propertyIsEnumerable', 'isPrototypeOf'].includes(name) ||
         (AccessRules.objectReflection.has(name) &&
-          AccessRules.isObjectConstructor(Expression.memberExpression(node.expression)))
+          AccessRules.isObjectConstructor(node.expression, getChecker(sourceFile)))
       )
     }
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
@@ -134,8 +146,13 @@ export class AccessRules {
         AccessRules.objectReflection.has(name.text) &&
         ts.isVariableDeclaration(binding) &&
         !!binding.initializer &&
-        AccessRules.isObjectConstructor(Expression.memberExpression(binding.initializer))
+        AccessRules.isObjectConstructor(binding.initializer, getChecker(sourceFile))
       )
+    }
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const owner = getChecker(sourceFile).getTypeAtLocation(node.expression).getSymbol()
+      if (owner?.name === 'FunctionConstructor' &&
+          owner.declarations?.some(d => d.getSourceFile().isDeclarationFile)) return true
     }
     return (
       ts.isCallExpression(node) &&
@@ -223,7 +240,10 @@ export class AccessRules {
     )
   }
 
-  private static isObjectConstructor(expression: ts.Expression): boolean {
+  private static isObjectConstructor(input: ts.Expression, checker: ts.TypeChecker): boolean {
+    const expression = Expression.constant(input, checker)
+    const type = checker.getTypeAtLocation(expression).getSymbol()
+    if (type) return type.name === 'ObjectConstructor'
     return ts.isIdentifier(expression)
       ? expression.text === 'Object'
       : ts.isPropertyAccessExpression(expression) &&

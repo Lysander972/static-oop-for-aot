@@ -14,7 +14,7 @@ model {
       sourcePath 'src'
       files [
         'tools/architecture/**/*.c4', 'tsconfig.json', 'package.json', 'package-lock.json',
-        'README.md', 'LICENSE', 'test/', '.gitignore', '.github/**', 'eslint.config.mjs',
+        'README.md', 'AOT-SUBSET.md', 'LICENSE', 'test/', '.gitignore', '.github/**', 'eslint.config.mjs',
         'maker.json', '.maker-mcp/'
       ]
     }

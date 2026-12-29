@@ -3,6 +3,7 @@ import { staticOop } from 'static-oop-for-aot'
 export default [
   ...staticOop({
     files: ['src/**/*.ts'],
+    externalInputTag: 'externalInput',
     rules: {
       'static-oop/no-inline-object': false,
       'static-oop/require-fallback-reason': false,

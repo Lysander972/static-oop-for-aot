@@ -52,7 +52,7 @@ test('typed method writes through aliases, assignments and destructuring match t
     'item.callback = fn;',
     'item.value = 6;',
     'alias.run();',
-    'const read = alias.run;',
+    'const read = alias.run.bind(alias);',
     'Object.assign(item, {value: 8, callback: fn});',
     'Object.assign(item, new Child());',
     'const record = { run: fn }; record.run = fn;',
@@ -130,6 +130,90 @@ function checkDispatch(lines, rejected, valid = false) {
     rejected,
   )
 }
+
+test('method identity survives readonly aliases, nested views and indirect bulk writes', () => {
+  const lines = [
+    'class A { n = 1; run() {return this.n} callback = () => 1 }',
+    'interface Slot { run: () => number }',
+    'interface Source { readonly value: A }',
+    'interface View { readonly value: Slot }',
+    'const item = new A(), ro: Readonly<Slot> = item, values: readonly A[] = [item]',
+    'const source: Source = {value:item}, erased: object = item, fn = () => 3',
+    'const patch: object = {run:fn}',
+    'const ok = item.run.bind(item); item.run(); item.run.call(item);',
+    'Object.assign(item,{n: 3,callback: fn});',
+    'const data = {n: 1}; Object.assign(data, {key: 2});',
+  ]
+  const rejected = [
+    'const slot: Slot = ro',
+    'const mutable: readonly Slot[] = values',
+    'const view: View = source',
+    'Object.assign(erased,{run:fn})',
+    'Object.assign(item,patch)',
+    'function overwrite(target: object) { Object.assign(target, {run:fn}) }',
+    'function opaque(patch: object) { Object.assign(item, patch) }',
+    'Object.assign.call(Object,item,{run:fn})',
+    'Object.assign.apply(Object,[item,{run:fn}])',
+    'Object.assign(item,{extra:3})',
+    'const detached = item.run',
+    'const bracket = item["run"]',
+    'const {run} = item',
+  ].map(line => lines.push(line + ';'))
+  checkDispatch(lines, rejected, true)
+})
+
+test('readonly callbacks stay readonly across parameters and virtual calls retain their receiver', () => {
+  const lines = [
+    'interface View { readonly run: () => number }',
+    'interface Slot { run: () => number }',
+    'class A { run(){ return 1 } free(this:void){ return 1 } }',
+    'class B extends A { n=2; override run(){return this.n} }',
+    'const a:A=new B(), view:View=a',
+    'const ok=a.run.bind(a), direct=a.run(), free=a.free;',
+    'const assign = Object.assign; const arrayCheck = Array.isArray;',
+    'function keep(v:View):View {return v}',
+    'function use(v:Slot) {v.run=()=>7}',
+    'const callback:View = {run:()=>0}; const standalone = callback.run;',
+  ]
+  const rejected = [
+    'function convert(v:View) {const w:Slot=v;w.run=()=>7}',
+    'function overwrite(v:View) { Object.assign(v,{run:()=>7}) }',
+    'function forward(v:View) {use(v)}',
+    'function unwrap(v:A) {const {run}=v; return run()}',
+    'function method(v:{run():number}) {return v.run}',
+    'const extract = a.run',
+    'const erased = view.run',
+  ].map(line => lines.push(line+';'))
+  checkDispatch(lines, rejected, true)
+})
+
+test('generic constraints, structural receivers and indirect patches retain member contracts', () => {
+  const lines = [
+    'class A {n=1; run(){return this.n}}',
+    'interface View {readonly run:()=>number}',
+    'interface Slot {run:()=>number}',
+    'interface Runner {run():number}',
+    'interface Independent {readonly run:(this:void)=>number}',
+    'const a=new A(), args:readonly [A,object]=[a,{run:()=>5}]',
+    'const good:readonly [A,object]=[a,{n:5}]',
+    'Object.assign(...good);',
+    'function direct<T extends View>(v:T){return v.run()}',
+    'function bound(v:View){return v.run.bind(v)}',
+    'function independent(v:Independent){return v.run}',
+    'const standalone:View={run:()=>5}; const fn=standalone.run;',
+  ]
+  const rejected = [
+    'function generic<T extends View>(v:T){const w:Slot=v;w.run=()=>8}',
+    'function method<T extends Runner>(v:T){const w:Slot=v;w.run=()=>8}',
+    'function extracted(v:View){const fn=v.run;return fn()}',
+    'function destructure<T extends View>(v:T){const {run}=v;return run()}',
+    'function extra(v:Runner){Object.assign(v,{bonus:4})}',
+    'const patch=Object.assign.bind(Object,a,{run:()=>5})',
+    'Object.assign(...args)',
+    'const update=Object.assign.bind(Object,a);update({run:()=>7})',
+  ].map(line=>lines.push(line+';'))
+  checkDispatch(lines,rejected,true)
+})
 
 test('a base is intermediate only while its class value stays internal', () => {
   const lines = ['export class Root { run() { return 1 } }']

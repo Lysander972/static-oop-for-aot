@@ -106,6 +106,376 @@ test('only the package method decorator is exempt, including renamed imports', (
   assert.deepEqual(select('no-reflection', withProgram).map(d => d.line), [7, 8, 10, 12, 13])
 })
 
+function compileChecked(source, file = fileName) {
+  const settings = {...program.getCompilerOptions(), jsx: ts.JsxEmit.Preserve}
+  const host = ts.createCompilerHost(settings)
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => resolve(path) === file
+    ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
+  return ts.createProgram([file], settings, host)
+}
+
+test('the installed throws decorator accepts method implementations only', () => {
+  const allowed = ['run() {}', 'static run() {}', 'private run() {}', 'protected run() {}',
+    '#run() {}', 'static #run() {}', 'async run() {}', '*run() {}', 'static async *run() {}']
+  const rejected = ['get value() { return 1 }', 'set value(n: number) {}', 'accessor value = 1',
+    'static value = () => 1', 'constructor() {}', 'abstract run(): void', 'run(): void; run() {}', 'static {}']
+  const source = [
+    "import { CheckedException as E, throws } from '@lilysandros/checked-exceptions'",
+    ...[...allowed, ...rejected].map((member, i) => 'abstract class A' + i + ' { @throws(E) ' + member + ' }'),
+  ].join('\n')
+  const diagnostics = ts.getPreEmitDiagnostics(compileChecked(source))
+  assert.deepEqual(diagnostics.map(d => d.file.getLineAndCharacterOfPosition(d.start).line - 1),
+    rejected.map((_, i) => i + allowed.length))
+})
+
+function checkPropagation(source, expected, file = fileName) {
+  const typed = compileChecked(source, file)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.messageText), [])
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [typed]}}), file)
+  assert.deepEqual(result.filter(d => d.fatal), [])
+  const lines = source.split('\n')
+  assert.deepEqual(select('checked-exceptions', result).map(d => [lines[d.line-1].trim().split('(')[0], d.message]),
+    expected.map(name => [name, '缺少覆盖 Failure 的 @throws 装饰器声明。']))
+  assert.deepEqual(select('no-redundant-throws', result), [])
+}
+
+test('method contracts survive abstraction, overloads and concrete receiver narrowing', () => {
+  checkPropagation(`
+    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    function fail(): number { throw new Failure() }
+    interface Port { read(): number }
+    abstract class Base { abstract read(): number }
+    class Reader extends Base implements Port {
+      read(): number
+      read(key: string): number
+      @throws(Failure) read(key = '') { return fail() }
+      @throws(Failure) static read() { return fail() }
+      @throws(Failure) static #hidden() { return fail() }
+      @throws(Failure) static visible() { return this.#hidden() }
+      @throws(Failure) async stream() { return fail() }
+      @throws(Failure) *generator() { yield fail() }
+    }
+    class Safe implements Port { read() { return 1 } }
+    interface Other { read(): number }
+    const safe: Port = new Safe()
+    const reader: Port = new Reader()
+    const obj: Port = { read() { return fail() } }
+    interface Factory { new(): Product }
+    class Product { constructor() { fail() } }
+    const factory: Factory = Product
+    class Caller {
+      throughInterface(x: Port) { x.read() }
+      throughAbstract(x: Base) { x.read() }
+      direct() { reader.read() }
+      literal() { obj.read() }
+      unrelated(x: Other) { x.read() }
+      safeInstance() { safe.read() }
+      overload() { new Reader().read('file') }
+      staticMethod() { Reader.visible() }
+      staticReference() { const read = Reader.read; read() }
+      async asyncMethod() { await new Reader().stream() }
+      generator() { new Reader().generator().next() }
+      construct() { new factory() }
+      @throws(Failure) forwarded(x: Port) { x.read() }
+      caught(x: Base) { try { x.read() } catch(e) { if (e instanceof Failure) return; else { throw e } } }
+    }
+  `, ['throughInterface', 'throughAbstract', 'direct', 'literal', 'overload', 'staticMethod',
+      'staticReference', 'async asyncMethod', 'generator', 'construct'])
+})
+
+test('class definition, construction, access and deferred calls have distinct execution points', () => {
+  checkPropagation(`
+    import { CheckedException } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    function fail(): number { throw new Failure() }
+    function defaults({x = fail()}: {x?: number}) { return x }
+    function tag(strings: TemplateStringsArray) { fail() }
+    class Values {
+      static get value() { return fail() }
+      static set value(n: number) { fail() }
+      static action: () => number = () => fail()
+      accessor counter = fail()
+      get action(): () => number { return () => fail() }
+    }
+    class Parent { constructor() { fail() } }
+    class Child extends Parent { constructor() { super() } }
+    class Caller {
+      staticInit() { class A { static x = fail() } }
+      block() { class A { static { fail() } } }
+      definition() { class A { x = fail() } }
+      construct() { new Values() }
+      explicitSuper() { new Child() }
+      getter() { return Values.value }
+      setter() { Values.value = 1 }
+      field() { Values.action() }
+      saved(v: Values) { return v.action }
+      invoked(v: Values) { v.action() }
+      binding() { return fail.bind(undefined) }
+      bound() { const run = fail.bind(undefined); run() }
+      call() { fail.call(undefined) }
+      apply() { fail.apply(undefined, []) }
+      tagged() { tag\`input\` }
+      defaultBinding() { defaults({}) }
+    }
+  `, ['staticInit', 'block', 'construct', 'explicitSuper', 'getter', 'setter', 'field', 'invoked',
+      'bound', 'call', 'apply', 'tagged', 'defaultBinding'])
+})
+
+test('TSX executes component bodies without invoking callbacks stored as properties', () => {
+  checkPropagation(`
+    import { CheckedException } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    function Fail(): never { throw new Failure() }
+    function Save(props: {fn: () => void}) { return null }
+    function Run(props: {fn: () => void}) { props.fn(); return null }
+    function Destructure({fn}: {fn: () => void}) { fn(); return null }
+    class View {
+      render() { return <Fail /> }
+      deferred() { return <Save fn={Fail} /> }
+      invoke() { return <Run fn={Fail} /> }
+      destructure() { return <Destructure fn={() => Fail()} /> }
+      safe() { return <Run fn={() => 1} /> }
+    }
+  `, ['render', 'invoke', 'destructure'], resolve(cwd, 'test/view.tsx'))
+})
+
+test('array writes respect separate branches, early returns and closure invocation order', () => {
+  const lines = [
+    'class Cases {',
+    '  partial(flag:boolean) { const a:number[]=[]; if(flag) a.push(1); a[1]=3 }',
+    '  exclusive(flag:boolean) { const a=[1,2]; if(flag) a.length=0; else a[1]=3 }',
+    '  delayed() { const a:number[]=[]; const fill=()=>a.push(1); a[1]=3; fill() }',
+    '  called() { const a:number[]=[]; const fill=()=>a.push(1); fill(); a[1]=3 }',
+    '  popped() { const a=[1]; a.pop(); a[1]=3 }',
+    '  growth() { const a:number[]=[]; a.length+=4 }',
+    '  valid(flag:boolean) { const a:number[]=[]; if(flag) a.push(1); else return; a[1]=3 }',
+    '  union(flag:boolean) { const a=[1,2]; if(flag) a.pop(); else a.shift(); a[1]=3 }',
+    '  short(flag:boolean) { const a:number[]=[]; flag && a.push(1); a[1]=3 }',
+    '  shrink() { const a=[1,2]; a.length--; a[2]=3 }',
+    '}',
+  ]
+  const source = lines.join('\n')
+  const typed = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.code), [])
+  const result = linter.verify(source, staticOop({parserOptions:{programs:[typed]}}), fileName)
+  assert.deepEqual(select('list-subscript',result).map(d=>d.line),[2,4,6,7,10,11])
+})
+
+test('array layout after repeated mutations, switch exits and numeric resize operations', () => {
+  const source = [
+    'class Cases {',
+    '  repeated() {const a=[1,2];for(let i=0;i<2;i++)a.pop();a[1]=3}',
+    '  single() {const a=[1,2];for(let i=0;i<1;i++)a.pop();a[1]=3}',
+    '  expand() {const a=[1];a.length*=4}',
+    '  shrink() {const a=[1,2];a.length/=2;a[1]=4}',
+    '  possible(k:number) {const a:number[]=[];switch(k){case 0:a.push(1);break;default:break}a[1]=3}',
+    '  certain(k:number) {const a:number[]=[];switch(k){case 0:a.push(1);break;default:a.push(2)}a[1]=3}',
+    '  fall(k:number) {const a:number[]=[];switch(k){case 0:case 1:a.push(1);break;default:return}a[1]=3}',
+    '  shorten(a:number[]) {a.pop()}',
+    '  afterCall() {const a=[1];this.shorten(a);a[1]=3}',
+    '  zero() {const a=[1,2];for(let i=0;i<0;i++)a.pop();a[2]=1}',
+    '  fixed() {const a=[1,2,3];for(let i=0;i<3;i++)a.length=2;a[2]=1}',
+    '}',
+  ].join('\n')
+  const typed = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d=>d.code),[])
+  const messages = linter.verify(source,staticOop({parserOptions:{programs:[typed]}}),fileName)
+  assert.deepEqual(select('list-subscript',messages).map(d=>d.line),[2,4,6,10])
+})
+
+test('arrays preserve dense writes and normal append through aliases', () => {
+  const source = [
+    'const xs: number[] = []',
+    'xs[3] = 4',
+    'xs[-1] = 4',
+    'xs.length = 4',
+    'const preset = new Array<number>(4)',
+    'const holes = [1,,3]',
+    'const ok: number[] = []',
+    'ok.push(1)',
+    'const alias = ok',
+    'alias[1] = 2',
+    'ok[0] = 3',
+    'ok.length = 1',
+    'alias[2] = 4',
+  ].join('\n')
+  const typed = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.code), [])
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [typed]}}), fileName)
+  assert.deepEqual(select('list-subscript', result).map(d => d.line), [2,3,4,5,6,13])
+})
+
+test('reject unchecked dynamic data, reflection aliases and alternate assertions', () => {
+  const source = [
+    'const ops: ObjectConstructor = Object',
+    'ops.keys({})',
+    'const {entries} = ops',
+    'const build = Function',
+    'build("return 1")',
+    'new Function("return 2")',
+    'const count: number = JSON.parse("1")',
+    'JSON.parse("{}").run()',
+    'const literal = <number>1',
+    'let pending!: number',
+    'function local(Object: {keys():void}) { Object.keys() }',
+    'const safe: unknown = JSON.parse("1")',
+  ].join('\n')
+  const typed = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.code), [])
+  const result = linter.verify(source, staticOop({rules: 'all', parserOptions: {programs: [typed]}}), fileName)
+  assert.deepEqual(result.filter(d => d.fatal), [])
+  assert.deepEqual(select('no-reflection', result).map(d => d.line), [2,3,5,6])
+  assert.deepEqual(select('no-type-assertion', result).map(d => d.line), [9,10])
+  assert.deepEqual(result.filter(d => d.ruleId === '@typescript-eslint/no-unsafe-assignment').map(d => d.line), [7])
+  assert.deepEqual(result.filter(d => d.ruleId === '@typescript-eslint/no-unsafe-call').map(d => d.line), [8])
+})
+
+test('tuple index and array iteration propagate only the callbacks invoked', () => {
+  checkPropagation(`
+    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    class Jobs {
+      @throws(Failure) static fail() { throw new Failure() }
+      static safe() {}
+    }
+    const jobs: readonly [() => void, () => void] = [Jobs.safe, Jobs.fail]
+    class Caller {
+      selected() { jobs[1]() }
+      safe() { jobs[0]() }
+      loop() { for (const job of jobs) job() }
+      stored() { for (const job of jobs) return job }
+      @throws(Failure) valid() { jobs[1]() }
+    }
+  `, ['selected', 'loop'])
+})
+
+test('propagate invoked array elements across forwarding, spreading and array iteration', () => {
+  checkPropagation(`
+    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    class Work {
+      @throws(Failure) static fail(): void { throw new Failure() }
+      static safe(): void {}
+      static runAll(jobs: readonly (() => void)[]) { for (const job of jobs) job() }
+      static first(jobs: readonly (() => void)[]) { jobs[0]() }
+      static forward(jobs: readonly (() => void)[]) { Work.runAll(jobs) }
+      static loop(jobs: readonly (() => void)[]) { jobs.forEach(fn => fn()) }
+    }
+    const list: readonly [()=>void,()=>void] = [Work.safe,Work.fail]
+    class Cases {
+      forward() { Work.forward([Work.fail]) }
+      spread() { const jobs = [Work.safe, ...list]; jobs[2]() }
+      selected() { Work.first(list) }
+      spreadSafe() { const jobs = [...list]; jobs[0]() }
+      save() { list.forEach(fn => { const saved = fn }) }
+      invoke() { list.forEach(fn => fn()) }
+      indirect() { Work.loop(list) }
+      caught() { try { Work.runAll(list) } catch(e) { if(e instanceof Failure) return; else {throw e} } }
+      @throws(Failure) declared() { Work.loop(list) }
+    }
+  `, ['forward','spread','invoke','indirect'])
+})
+
+test('storage, replacement and iteration apply the callback active at the use site', () => {
+  checkPropagation(`
+    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    class Jobs {
+      @throws(Failure) static fail():void {throw new Failure()}
+      static ok():void {}
+    }
+    class Cases {
+      save() {const a:(()=>void)[]=[];a.push(Jobs.fail)}
+      byKey() {const map=new Map<string,()=>void>();map.set("k",Jobs.fail)}
+      readKey() {const map=new Map<string,()=>void>();map.set("k",Jobs.fail);map.get("k")?.()}
+      safeKey() {const map=new Map<string,()=>void>();map.set("k",Jobs.fail);map.set("k",Jobs.ok);map.get("k")?.()}
+      otherKey() {const map=new Map<string,()=>void>();map.set("x",Jobs.fail);map.get("y")?.()}
+      later() {const a:(()=>void)[]=[];a.push(Jobs.fail);for(const fn of a)fn()}
+      replace() {const a=[Jobs.ok];a[0]=Jobs.fail;for(const fn of a)fn()}
+      clear() {const a=[Jobs.fail];a[0]=Jobs.ok;for(const fn of a)fn()}
+      remove() {const a=[Jobs.fail];a.pop();for(const fn of a)fn()}
+      copy() {const a=[Jobs.fail];const b=a.slice();for(const fn of b)fn()}
+      selected() {const a=[Jobs.ok,Jobs.fail];a.slice(0,1).forEach(fn=>fn())}
+      choose(flag:boolean) {const a=flag?[Jobs.fail]:[Jobs.ok];for(const fn of a)fn()}
+      map() {const a=[Jobs.fail];a.map(fn=>fn())}
+      some() {const a=[Jobs.fail];a.some(fn=>{fn();return true})}
+      keep() {const a=[Jobs.fail];a.map(fn=>fn)}
+    }
+  `, ['readKey','later','replace','copy','choose','map','some'])
+})
+
+test('concrete base methods restrict instance and static override exceptions', () => {
+  const source = `
+    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    class Detail extends Failure {}
+    class Base {
+      read() {}
+      @throws(Detail) static write() { throw new Detail() }
+      @throws(Failure) allow() { throw new Failure() }
+    }
+    class Child extends Base {
+      @throws(Failure) override read() { throw new Failure() }
+      @throws(Failure) static override write() { throw new Failure() }
+      @throws(Detail) override allow() { throw new Detail() }
+    }
+  `
+  const typed = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.code), [])
+  const result = linter.verify(source, staticOop({parserOptions:{programs:[typed]}}), fileName)
+  assert.deepEqual(select('checked-exceptions',result).map(d => d.line), [11,12])
+  assert.deepEqual(select('no-redundant-throws',result), [])
+})
+
+test('assigned and destructured callbacks retain the target at invocation', () => {
+  checkPropagation(`
+    import { CheckedException } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    function fail(): void { throw new Failure() }
+    class Stored {
+      readonly job: () => void
+      constructor(fn: () => void) { this.job = fn }
+      invoke() { this.job() }
+    }
+    const task = new Stored(fail)
+    const other = new Stored(() => {})
+    class Caller {
+      stored() { task.invoke() }
+      safe() { other.invoke() }
+      renamed() { const {job: execute} = task; execute() }
+      array() { const [run] = [fail]; run() }
+      assignment() { let fn: () => void; fn = fail; fn() }
+      replaced() { let fn: () => void = fail; fn = () => {}; fn() }
+      conditional(flag: boolean) { let fn: () => void = () => {}; if (flag) fn = fail; fn() }
+      future() { let fn: () => void = () => {}; fn(); fn = fail }
+    }
+  `, ['stored', 'renamed', 'array', 'assignment', 'conditional'])
+})
+
+test('getter reads, callback properties and call signatures preserve effects through bindings', () => {
+  checkPropagation(`
+    import { CheckedException } from '@lilysandros/checked-exceptions'
+    class Failure extends CheckedException {}
+    function fail(): never { throw new Failure() }
+    interface Callback { (): void }
+    function call(fn: Callback) { fn() }
+    function run(p: {fn: Callback}) { p.fn() }
+    function save(p: {fn: Callback}) { return p.fn }
+    class Value { get value(): number { return fail() } }
+    class Caller {
+      read(v: Value) { const {value: n} = v; return n }
+      inline() { run({fn: () => fail()}) }
+      named() { const fn = fail; run({fn}) }
+      delayed() { save({fn: fail}) }
+      execute() { save({fn: fail})() }
+      throughCall() { call(fail) }
+      safe() { call(() => 0) }
+    }
+  `, ['read', 'inline', 'named', 'execute', 'throughCall'])
+})
+
 test('inferred exceptions follow execution across files and stop at catches and method contracts', () => {
   const provider = `
     import { CheckedException, throws } from '@lilysandros/checked-exceptions'

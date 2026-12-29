@@ -41,6 +41,11 @@ export class StaticOop {
     '@typescript-eslint/require-array-sort-compare': 'error',
     '@typescript-eslint/switch-exhaustiveness-check': 'error',
     '@typescript-eslint/no-unsafe-type-assertion': 'error',
+    '@typescript-eslint/no-unsafe-assignment': 'error',
+    '@typescript-eslint/no-unsafe-argument': 'error',
+    '@typescript-eslint/no-unsafe-call': 'error',
+    '@typescript-eslint/no-unsafe-member-access': 'error',
+    '@typescript-eslint/no-unsafe-return': 'error',
     '@typescript-eslint/ban-ts-comment': [
       'error',
       { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true },
@@ -117,12 +122,12 @@ export class StaticOop {
       message: '函数行为放入类方法。',
     }
     const typeAssertion: RestrictedSelector = {
-      selector: 'TSAsExpression',
-      message: '禁止 as 断言；用显式类型、schema 收窄或受检工厂表达。',
+      selector: 'TSAsExpression, TSTypeAssertion',
+      message: '禁止类型断言，请使用显式类型或控制流收窄。',
     }
     const fieldAssertion: RestrictedSelector = {
-      selector: 'PropertyDefinition[definite=true], AccessorProperty[definite=true]',
-      message: '禁止字段上的确定赋值断言 !，请在声明或构造器中初始化字段。',
+      selector: 'PropertyDefinition[definite=true], AccessorProperty[definite=true], VariableDeclarator[definite=true]',
+      message: '禁止确定赋值断言 !，请在读取前完成初始化。',
     }
     const restrictedSyntax: RestrictedSelector[] = [
       {

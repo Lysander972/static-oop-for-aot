@@ -1,5 +1,8 @@
 # static-oop-for-aot
 
+[AOT 语法子集](./AOT-SUBSET.md) lists the accepted and rejected forms, their
+type requirements, and the tests that check exact diagnostics in TS and TSX.
+
 An ESLint flat config for static OOP TypeScript aimed at AOT compilation. Install it alongside ESLint, TypeScript and typescript-eslint.
 
 ```sh
@@ -17,9 +20,17 @@ export default [ ...plugin.configs.recommended ]
 Run ESLint normally. The preset uses the TypeScript project service by default.
 Supply `parserOptions` to share an existing project.
 
-`static-oop/no-type-assertion` rejects `as` and definite assignment assertions on
-fields, including `private id!: string`, static fields and auto-accessors. Initialize
-the field at its declaration or assign it in the constructor.
+`static-oop/no-type-assertion` rejects both forms of type assertion and definite
+assignment assertions on variables, fields and auto-accessors. Initialize each value
+before use. The typed preset checks unsafe assignments, arguments, member access,
+calls and returns from `any`. Validate external data before using its members.
+
+`static-oop/list-subscript` checks array literals, numeric array constructors,
+negative indices, writes beyond a known length and length expansion. Use `push` or
+write the next element. Local aliases share length information. Branches retain
+separate lengths until they merge. A closure changes the captured length when called.
+Loop checks account for repeated removals, and switch exits include fallthrough
+and the unmatched path. Expanding the length with arithmetic also creates holes.
 
 ## Checked exceptions
 
@@ -55,6 +66,20 @@ class Reader {
   exceptions. A caller must catch them or declare them on the enclosing class method.
   Top-level code must catch them. Constructing an instance includes its field initializers.
   Reading a getter and assigning to a setter check the corresponding accessor.
+  Static fields, static blocks and computed member names run at class definition.
+- Put `@throws` on the implementation of an instance or static class method, including
+  private, async and generator methods. Overloads share the implementation contract.
+  Interface members and abstract methods use the concrete receiver when known.
+  Overrides of concrete methods may narrow the inherited exception list.
+  Tuple indexing, array arguments, spread, `for...of` and `forEach` propagate exceptions
+  when the selected callback runs. Storing a callback does not invoke it.
+  The checker follows local array replacements, slices, conditional selections and
+  iteration callbacks including `map` and `some`. For local maps it follows literals
+  and key variables from `set` to `get`. A later write replaces the earlier callback for that key.
+  Otherwise the checker combines implementations linked to the signature in the
+  TypeScript program. A declaration alone provides no exception information.
+- Bound functions propagate on invocation. Calls through `call` and `apply`, tagged
+  templates and JSX components also participate in exception checking.
 - Creating a callback defers its exceptions until invocation. For example, passing
   `() => Reader.read(path)` to a function that calls it propagates `ReadFailure`
   unless that function catches it. When only a callback parameter signature is
@@ -75,6 +100,25 @@ on its owning declaration via `@fallback`.
 Use `staticOop({ rules: 'all' })` to enable every check or `staticOop({ rules: { 'static-oop/no-union': false, 'no-eval': true } })` to switch individual checks. Keys use the complete ESLint rule ID. Switches apply to every scope where the preset registers the rule and preserve its options. Syntax-only mode always excludes checks requiring a TypeScript program.
 
 The typed rule rejects writes to declared instance and static methods, including assignment through a typed alias, destructuring, deletion and overlapping `Object.assign` keys. Override methods in a subclass. Keep replaceable callbacks in function-valued fields. Setters and ordinary data fields remain writable.
+
+The same check follows constant aliases, nested fields, index signatures, generic
+collections, factory results and constructor signatures. Calls through `bind`,
+`call` and `apply` must supply a receiver compatible with the method.
+
+Callback analysis follows local map keys and set values. Array edits track
+positions after insertion, removal, reversal and fill. Different lengths at a
+branch remain separate until the next operation runs. The generated tests in
+`test/aot-*.test.mjs` compare diagnostics against executed callback and
+array operations, and compare method diagnostics with the emitter's shared check.
+The seeded sequences use a fixed starting value so every reported sequence
+number can be reproduced. Each sequence runs with both branch outcomes.
+These checks run with `npm test`.
+Bulk writes to instances and interface parameters must use declared fields,
+including calls through bound `Object.assign` and spread tuples. Generic parameters
+retain the permissions of their constraints. A readonly callback
+must stay readonly across parameter boundaries. Bind instance methods before
+passing them as callbacks, or explicitly declare `this: void`. The reflection rule also
+checks aliases of the built-in Object APIs and dynamic Function construction.
 
 When passing or returning an object, preserve its method signatures. A method such as `run(): number` can satisfy another method signature or `readonly run: () => number`. A writable `run: () => number` would allow callers to replace the method, so the checker reports the conversion itself.
 

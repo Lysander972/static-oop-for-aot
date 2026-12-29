@@ -1,0 +1,130 @@
+# AOT 语法子集
+
+适用范围是使用 `staticOop({ rules: 'all' })` 的 TypeScript 实现文件，含 TSX。使用项目的 TypeScript Program，打开严格类型检查、`noUncheckedIndexedAccess` 和 `exactOptionalPropertyTypes`。TSX 项目提供自己的 JSX 类型。以下规则名省略前缀 `static-oop/`。
+
+**接受条件**为 TypeScript 类型检查通过且完整预设无诊断。每行的接受示例都须同时满足其他行。类型信息、成员来源和调用位置是判定的一部分。保留运行时分派的合法程序可以通过检查。编译器是否能绑定到唯一实现，单独由编译器判断。
+
+## 声明和类型
+
+| 规则 | 接受 | 拒绝 |
+| --- | --- | --- |
+| `declarations` | 顶层导入、具名类、接口、枚举。类方法、局部箭头与函数表达式。显式访问级别、私有可变字段、公开只读字段、只读集合形参 | 顶层行为语句、独立函数声明、类型谓词、可选形参与接口可选成员、显式 `undefined` 类型、公开可变字段、可变数组或 Map、Set 形参 |
+| `named-exports` | 直接导出类、接口、枚举 | 导出变量或单独的命名导出列表 |
+| `nominal-class` | 类声明含 `private` 实例字段或私有构造器 | 仅有静态字段、方法或公开实例字段的类 |
+| `no-inline-object` | 具名接口作声明类型，表达式使用对象字面量 | 在形参、字段、局部变量等声明中内联对象类型 |
+| `typed-dictionary` | `ReadonlyMap<string, Item>` 等明确的键值类型 | 字典的键或值为 `any`、`unknown`、`object`，或直接套入另一字典类型 |
+| `no-type-alias` | 用 `interface` 描述结构，用 `enum` 描述有限值 | `type` 类型别名 |
+| `no-any` | 明确的内部类型 | 显式 `any`。预设另检查不安全的赋值、传参、成员访问、调用和返回 |
+| `no-computed-type` | 普通类型参数和约束 | 条件类型、`infer`、映射类型、模板字面量类型 |
+| `no-union` | 字符串或数字字面量索引的类型投影 | 联合类型、动态索引投影及模板字面量类型 |
+| `no-type-assertion` | 类型注解、初始化、`satisfies`、控制流收窄 | `as`、尖括号断言、字段及变量的确定赋值断言。表达式后的非空断言另由 TypeScript ESLint 拒绝 |
+| `no-internal-unknown` | `catch` 绑定、Promise 拒绝回调的错误形参、配置并说明来源的外部输入 | 普通内部声明使用 `unknown` |
+
+## 对象、调用和数组
+
+### `no-reflection`
+
+| 操作 | 接受 | 拒绝 |
+| --- | --- | --- |
+| 类与继承 | 具名类、固定基类、正常重写、`instanceof`、迭代协议 | 类表达式、动态基类、原型操作、反射、代理、自定义 `instanceof`、除受检异常方法装饰器外的装饰器 |
+| 成员访问 | 具名成员、列表数值下标、标准协议成员 | 动态成员名、枚举对象成员、`in`、`delete`、探测成员是否存在、动态构造函数 |
+| 成员写入 | 普通声明字段、setter、可替换的函数值字段 | 替换类或接口方法、将只读函数成员转为可写、对实例追加未声明字段 |
+| 类型转换 | `read(): number` 赋给同名方法或 `readonly read: () => number` | 赋给 `read: () => number`。字段、嵌套容器、工厂返回值、构造签名及函数参数按相应传递方向判定 |
+| 接收者 | `item.read()`、`item.read.bind(item)`、兼容接收者的 `call` 和 `apply`、显式 `this: void` 的独立方法 | 提取普通实例方法独立使用；给依赖接收者的方法传错对象 |
+| 批量写入 | `Object.assign(item, {score: 3})`，其中 score 是可写字段或 setter | 将方法名作为写入键，或向实例添加字段。常量别名、解构、函数类型注解、绑定及展开不改变标准库函数身份。同名用户方法按真实声明判定 |
+
+只读函数形参可能接收实例方法。直接使用 `view.read()`，或绑定接收者。独立回调可声明为 `readonly read: (this: void) => number`。只读属性和可写属性解构的区别见 `test/subset.test.mjs` 中的 `renamed` 与 `mutable`。
+
+批量写入按实际调用点判定。形参、对象字段、变量重新赋值及多层转发保留函数来源。包装函数使用 `call`、`apply` 和 `bind` 时，按转发后的接收对象和补丁字段检查。将同一包装函数用于普通局部函数，或向已有数据字段写入时，分别核对各次调用。
+
+模块边界不改变以上判定。对象形参的属性、参数解构和局部闭包继续携带实参。仅返回或保存闭包时不执行写入，调用所得闭包时再检查。布尔实参确定分支不执行时不产生写入诊断。
+
+数组和 Map 中保存的写入函数按读取时的元素检查。删除或覆盖旧函数后，后续读取使用新状态；提前取出的函数仍指向原操作。条件互斥时，写入函数的赋值不会影响另一分支。
+
+以下写法使用同一个函数签名。判断以函数来源和实际写入键为准。
+
+```ts
+interface UpdateFunction {
+  (target: object, source: object): object
+}
+
+class ScoreBoard {
+  private points: number = 0
+  public set score(n: number) { this.points = n }
+  public read(): number { return this.points }
+}
+
+export class Update {
+  private constructor() {}
+  public static apply(item: ScoreBoard): void {
+    const put: UpdateFunction = Object.assign
+    put(item, { score: 3 })                 // 允许，写入已声明的 setter
+    put(item, { read: (): number => 7 })   // 拒绝，替换方法
+    const ops: UpdateFunction[] = [put]
+    const saved: UpdateFunction[] = ops.slice(-1)
+    ops.pop()
+    ops.at(-1)?.(item, { read: (): number => 7 })
+    saved.at(-1)?.(item, { read: (): number => 7 }) // 拒绝，副本仍保存写入函数
+  }
+}
+```
+
+### `list-subscript`
+
+数值下标用于数组、元组、支持的二进制列表及其受约束类型。普通字典按键取值。长度为 n 的稠密数组可写入整数下标 0 至 n，下标 n 表示追加。禁止负数、非整数、跳过元素、空洞字面量、按数值长度创建空洞数组及直接扩大长度。
+
+写入按到达该语句的路径判断。若 `flag` 保持不变，`if (flag) xs.push(1)` 之后的 `if (flag) xs[1] = 2` 对初始空数组合法。第二次写入若无条件执行，空数组路径会跳过下标 0，须拒绝。
+
+下标中的数值常量运算使用计算结果。例如空数组上的 `xs[1 + 1] = 4` 跳过两个元素。`slice`、`Array.from`、数组展开、`map` 和 `concat` 的结果按各自长度检查。`splice` 产生两个长度，后续对原数组的操作按编辑后的长度检查，返回数组按实际删除的元素数检查。
+
+负偏移从当前路径的数组末尾计算。长度为 2 时，`xs.slice(-2, 1)` 取出第一个元素；长度为 3 时，结果为空。若两条路径都可达，向结果写下标 0 合法，直接写下标 1 会在空数组路径上形成空洞。
+
+`const [first, ...rest] = xs` 在解构时取出首项并复制余下元素。`rest` 从下标 0 开始，长度为 `Math.max(0, xs.length - 1)`。之后修改任一数组不改变另一数组，提前取出的写入函数仍按原身份检查。
+
+`reverse`、`sort`、`fill` 和 `copyWithin` 的返回值与接收数组是同一对象。通过任一引用改变长度或元素会影响另一引用。`slice`、`Array.from`、`map` 和 `concat` 的结果是独立副本。
+
+## 异常和缺值
+
+| 规则 | 接受 | 拒绝 |
+| --- | --- | --- |
+| `named-errors` | 具名业务异常 | 直接使用裸内置错误构造器作为业务错误 |
+| `checked-exceptions` | 捕获或在所属类方法实现上用 `@throws` 覆盖全部逸出受检异常。父类异常覆盖子类 | 漏声明、非法异常类型、顶层未处理、重写扩大具体基类方法的异常范围 |
+| `no-redundant-throws` | 仅声明可能逸出的类型 | 重复类型、已由父类覆盖的子类、已处理或不会逸出的类型 |
+| `catch-dispatch` | 绑定为 `unknown`，类型分派从具体到一般，末尾 `else` 原样重抛 | 错误的绑定类型、非类型分派、丢失原异常。分支顺序和受检类型覆盖由异常检查共同验证 |
+| `require-fallback-reason` | 所属方法、构造器或访问器上逐处说明 `@fallback` 理由 | `??`、`??=` 缺少登记，空理由或借用外层登记 |
+| `no-redundant-option` | 字段存在缺值的写入 | `Option` 字段的已知写入全部有值 |
+
+实例及静态方法实现可使用 `@throws`。重载共享实现声明。构造器、访问器、对象方法、箭头和函数表达式从执行位置传递异常。接口或抽象签名关联项目内实现。保存、复制或返回回调本身不执行回调。调用时检查当时可达的元素，副本后续写入与原集合分开。
+
+| 代码形态 | 执行时机 |
+| --- | --- |
+| 将函数存入数组、Map 或 Set，创建闭包，工厂仅返回回调集合 | 不执行所存回调 |
+| `slice()`、`Array.from(xs)`、`new Map(m)`、`new Set(s)` | 在复制处读取元素，副本和原集合之后各自更新 |
+| `for (const fn of xs) fn()`、`xs.forEach(fn => fn())`、`m.get(key)?.()` | 仅传播实际调用路径上可能逸出的异常 |
+| 对同一稳定布尔值取反、重复判断或提前返回 | 排除与读取位置互斥的写入，保留可能到达读取位置的写入 |
+| `pop()`、`shift()`、`splice()` | 取出元素时不执行所存函数。调用取出的函数时检查它的异常，后续遍历原数组时排除已删除元素 |
+| `(xs.at(-1) ?? fallback)()` | 有末项的路径执行该元素，空数组路径执行缺值回调。缺值理由和异常声明分别检查 |
+| `const [run = fallback] = xs`、`const {run = fallback} = obj` | 缺项或值为 `undefined` 时求值默认表达式。默认值是函数引用时，调用该函数才传播其异常 |
+| `(...jobs) => jobs[1]?.()` | 按实参和展开元素的传入顺序绑定第 2 个回调。其余回调仅被保存 |
+| `choose(flag)()` | 根据调用时的条件选择可达返回值，第二次调用才执行返回的函数 |
+| `map`、`filter`、`Array.from` 的转换函数 | 转换时检查实际执行的回调。若结果元素本身是函数，在后续调用时再检查该函数。空数组不会执行元素回调 |
+| `Map.set(k, fn)` 后再 `get(key)` | 后写入的相同键覆盖旧值。若进入查询的分支已确定两键不同，排除该写入。提前返回后只分析仍可达的分支 |
+| `some`、`every`、`find`、`findIndex` | 按正向访问顺序到停止点为止检查回调。未知条件合并可达结果，稳定条件的多次读取取同一值 |
+| `findLast`、`findLastIndex` | 按反向访问顺序到停止点为止检查回调。`find` 或 `findLast` 取出函数只表示选中元素，在后续调用选中函数时传播其异常 |
+| `const run = () => xs[0]?.()` | 在调用 run 时读取元素。若先把元素取出再保存，使用取出时的函数。两次独立的 `bind` 产生不同引用 |
+| 遍历期间更新数组 | `forEach` 等数组方法在开始时固定访问上限，访问时读取更新后的元素。`for...of` 还能访问后来追加的元素。删除、覆盖和重排对后续读取生效 |
+| `for (const [key, fn] of m)` | 按插入顺序关联键和值。更新已有键保留原位置；删除后重插排到末尾。`continue` 跳过当前项，`break` 和 `return` 停止访问后续项 |
+
+同一工厂反复返回已有函数时保留引用身份。工厂体内每次执行箭头函数创建或 `bind` 时产生新引用。比较绑定结果时不能只比较原方法声明。循环中的退出语句只影响尚未执行的调用。
+
+例如初值为两个元素时，`forEach` 在下标 0 调用 `pop()` 后会跳过已删除的下标 1，此时允许写入下标 1，直接写入下标 2 则形成空洞。若在下标 0 调用 `push(fn)`，新元素会计入遍历后的长度，但本次 `forEach` 不调用它。通过指向同一数组的别名执行修改也遵循该顺序。
+
+## 验收入口
+
+`test/aot-differential.test.mjs` 用相同的操作历史分别构造回调数组、数值数组和批量写入函数数组。每类生成 512 个程序，使用实际执行结果独立判断回调异常、空洞和方法替换。固定起始种子为 `0x57d18`。
+
+- `npm test` 中的 `test/subset.test.mjs` 比较 TS 与 TSX 完整预设的全部诊断，包含规则、行、列、严重度和次数。自有规则的名单由插件注册表核对。
+- `test/aot-flow.test.mjs` 和 `test/aot-combinations.test.mjs` 检查短路、循环、跨集合转移和负偏移。`test/aot-paths.test.mjs` 用同一批条件和复制操作交叉检查回调异常、数组空洞及方法替换。
+- `test/aot-bindings.test.mjs` 检查解构时刻、剩余数组、默认值、展开实参和返回函数，分别对照执行结果与静态诊断。
+- `test/aot-operations.test.mjs` 比较 ESLint 和共享编译判定的位置。`test/aot-state.test.mjs` 检查数组长度和写入。`test/aot-matrix.test.mjs` 和 `test/aot-temporal.test.mjs` 检查集合操作、回调时序和引用身份。各组共用 `test/aot-cases.mjs` 的执行对照与断言，固定种子可复现多步序列。
+- 独立规则用例可用独立函数等输入隔离某项语义。整个文件是否合规以完整预设的结果为准。语法模式不提供依赖 TypeScript Program 的检查。
