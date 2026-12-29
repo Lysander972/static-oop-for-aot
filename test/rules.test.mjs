@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import manifest from '../package.json' with {type:'json'}
 import ts from 'typescript'
 import { Linter } from 'eslint'
 import tseslint from 'typescript-eslint'
@@ -77,7 +78,11 @@ test('missing and redundant throws can be switched independently', () => {
   }
 })
 
-test('only the package method decorator is exempt, including renamed imports', () => {
+test('plugin metadata identifies the published rules', () => {
+  assert.deepEqual(plugin.meta, {name:manifest.name, version:manifest.version})
+})
+
+test('only the package method decorator is exempt, including renamed imports', (t) => {
   const source = [
     "import { throws as raises } from '@lilysandros/checked-exceptions'",
     "import * as checked from '@lilysandros/checked-exceptions'",
@@ -101,9 +106,14 @@ test('only the package method decorator is exempt, including renamed imports', (
   host.getSourceFile = (path, ...args) => resolve(path) === fileName
     ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
   const project = ts.createProgram([fileName], program.getCompilerOptions(), host)
+  const types=t.mock.method(project.getTypeChecker(),'getTypeAtLocation')
   const config = staticOop({typed: false, parserOptions: {programs: [project]}})
   const withProgram = linter.verify(source, config, fileName)
   assert.deepEqual(select('no-reflection', withProgram).map(d => d.line), [7, 8, 10, 12, 13])
+  assert.deepEqual(types.mock.calls.filter(({arguments:[node]})=>
+    ts.isCallExpression(node.parent) && ts.isDecorator(node.parent.parent)),[])
+  const nested=lint("import {throws} from '@lilysandros/checked-exceptions'\nclass C { @throws(Reflect.get(errors, key)) run() {} }")
+  assert.deepEqual(select('no-reflection',nested).map(d=>d.line),[2])
 })
 
 function compileChecked(source, file = fileName) {

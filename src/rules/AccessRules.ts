@@ -149,7 +149,9 @@ export class AccessRules {
         AccessRules.isObjectConstructor(binding.initializer, getChecker(sourceFile))
       )
     }
-    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+    // Decorator factories are already checked by import identity on the decorator.
+    // Inspecting the factory type here asks TypeScript to serialize an invalid decorator signature.
+    if ((ts.isCallExpression(node) && !ts.isDecorator(node.parent)) || ts.isNewExpression(node)) {
       const owner = getChecker(sourceFile).getTypeAtLocation(node.expression).getSymbol()
       if (owner?.name === 'FunctionConstructor' &&
           owner.declarations?.some(d => d.getSourceFile().isDeclarationFile)) return true
