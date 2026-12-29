@@ -189,15 +189,7 @@ export class AccessRules {
   }
 
   private static checksMemberPresence(node: ts.BinaryExpression): boolean {
-    if (
-      ![
-        ts.SyntaxKind.EqualsEqualsToken,
-        ts.SyntaxKind.EqualsEqualsEqualsToken,
-        ts.SyntaxKind.ExclamationEqualsToken,
-        ts.SyntaxKind.ExclamationEqualsEqualsToken,
-      ].includes(node.operatorToken.kind)
-    )
-      return false
+    if (!Expression.equality.has(node.operatorToken.kind)) return false
     const operands: readonly ts.Expression[] = [node.left, node.right].map(
       Expression.memberExpression,
     )

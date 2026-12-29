@@ -30,7 +30,7 @@
 | 操作 | 接受 | 拒绝 |
 | --- | --- | --- |
 | 类与继承 | 具名类、固定基类、正常重写、`instanceof`、迭代协议 | 类表达式、动态基类、原型操作、反射、代理、自定义 `instanceof`、除受检异常方法装饰器外的装饰器 |
-| 成员访问 | 具名成员、列表数值下标、标准协议成员 | 动态成员名、枚举对象成员、`in`、`delete`、探测成员是否存在、动态构造函数 |
+| 成员访问 | 具名成员、列表数值下标、标准协议成员 | 动态成员名、枚举对象成员、`in`、`delete`、探测成员是否存在（如 `typeof row.id === 'undefined'`、`typeof row.run === 'function'`）、动态构造函数 |
 | 成员写入 | 普通声明字段、setter、可替换的函数值字段 | 替换类或接口方法、将只读函数成员转为可写、对实例追加未声明字段 |
 | 类型转换 | `read(): number` 赋给同名方法或 `readonly read: () => number` | 赋给 `read: () => number`。字段、嵌套容器、工厂返回值、构造签名及函数参数按相应传递方向判定 |
 | 接收者 | `item.read()`、`item.read.bind(item)`、兼容接收者的 `call` 和 `apply`、显式 `this: void` 的独立方法 | 提取普通实例方法独立使用；给依赖接收者的方法传错对象 |
@@ -97,6 +97,7 @@ export class Update {
 | `require-fallback-reason` | 所属方法、构造器或访问器上逐处说明 `@fallback` 理由 | `??`、`??=` 缺少登记，空理由或借用外层登记 |
 | `no-redundant-option` | 变量或字段可能写入 `None` | 变量或字段的所有赋值都保证为 `Some`，必须移除 `Option` 包装 |
 | `no-redundant-nullable` | 存在可能缺值的赋值路径 | 变量或字段的所有赋值都非空，必须移除多余的 `null`、`undefined` 或字段 `?` 标注 |
+| `no-redundant-null-check` | 比较位置的类型仍可能取到相应空值，如 `typeof map.get(key) === 'undefined'` | 非空值与 `null` 或 `undefined` 的任意相等、不等或大小比较，含左右互换、`switch` 分支、`Object.is` 和 `typeof x === 'undefined'`。控制流收窄为非空后再次判空也会报错 |
 
 实例及静态方法实现可使用 `@throws`。重载共享实现声明。构造器、访问器、对象方法、箭头和函数表达式从执行位置传递异常。接口或抽象签名关联项目内实现。保存、复制或返回回调本身不执行回调。调用时检查当时可达的元素，副本后续写入与原集合分开。
 

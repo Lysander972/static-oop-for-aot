@@ -4,6 +4,13 @@ import ts from 'typescript'
 export class Expression {
   private constructor() {}
 
+  public static readonly equality: ReadonlySet<ts.SyntaxKind> = new Set([
+    ts.SyntaxKind.EqualsEqualsToken,
+    ts.SyntaxKind.ExclamationEqualsToken,
+    ts.SyntaxKind.EqualsEqualsEqualsToken,
+    ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ])
+
   /** Numeric constant from a compile-time expression, when it can be resolved. */
   public static number(
     expression: ts.Expression,

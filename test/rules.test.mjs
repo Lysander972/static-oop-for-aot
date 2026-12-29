@@ -48,6 +48,75 @@ test('strict equality includes null checks and exported variables obey top-level
   }
 })
 
+test('non-null values reject every comparison operator with null and undefined on either side', () => {
+  const comparisons = ['===', '!==', '==', '!=', '<', '<=', '>', '>='].flatMap(operator =>
+    ['null', 'undefined'].flatMap(value => [`n ${operator} ${value}`, `${value} ${operator} n`]))
+  const source = ['function check(n: number) {', ...comparisons, '}'].join('\n')
+  const config = {parserOptions: {programs: [compileChecked(source)]}}
+  const rule = 'no-redundant-null-check'
+  const result = linter.verify(source, staticOop({...config, rules: {
+    '@typescript-eslint/no-unnecessary-condition': false, eqeqeq: false,
+  }}), fileName)
+  assert.deepEqual(select(rule, result).map(d => [d.line, d.column, d.severity]),
+    comparisons.map((_, i) => [i + 2, 1, 2]))
+  const off = staticOop({...config, rules: {['static-oop/' + rule]: false}})
+  assert.deepEqual(select(rule, linter.verify(source, off, fileName)), [])
+  assert.deepEqual(lint(source, {rules: 'all'}).filter(d => d.fatal || d.ruleId === 'static-oop/' + rule), [])
+})
+
+test('null checks use flow types, generic constraints and the actual comparison operands', () => {
+  const source = [
+    'function check<T, S extends object>(raw: T, obj: S, input: unknown, data: any, map: ReadonlyMap<string, number>, text: string | null) {',
+    '  raw === null',
+    '  input !== undefined',
+    '  data == null',
+    '  obj !== null',
+    '  const value = map.get("key")',
+    '  if (typeof value === "undefined" || text === null) return',
+    '  value === undefined',
+    '  null !== text',
+    '  "undefined" === typeof value',
+    '  Object.is(text.length, void 0)',
+    '  const same = Object.is',
+    '  same(null, obj)',
+    '  switch (value) { case undefined: break }',
+    '  const missing = null',
+    '  missing === obj',
+    '  text === "undefined"',
+    '  Object.is(map.get("key"), undefined)',
+    '  value < text.length',
+    '}',
+    'function local(undefined: number, n: number, Object: { is(a: number, b: null): boolean }) {',
+    '  n === undefined',
+    '  Object.is(n, null)',
+    '}',
+  ].join('\n')
+  const project = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(project).map(d => d.messageText), [])
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [project]}}), fileName)
+  assert.deepEqual(select('no-redundant-null-check', result).map(d => d.line), [5,8,9,10,11,13,14,16])
+})
+
+test('probing a member is reflection even when the null check rule is disabled', () => {
+  const source = [
+    'interface Row { readonly id: number; label?: string; run(): void }',
+    'function probe(row: Row) {',
+    '  typeof row.id === "undefined"',
+    '  "undefined" !== typeof row.label',
+    '  row.id !== undefined',
+    '  typeof row.run === "function"',
+    '}',
+  ].join('\n')
+  const parserOptions = {programs: [compileChecked(source)]}
+  const verify = rules => linter.verify(source, staticOop({parserOptions, rules}), fileName)
+  const all = verify('all')
+  const disabled = verify({'static-oop/no-redundant-null-check': false})
+  for (const result of [all, disabled, lint(source)])
+    assert.deepEqual(select('no-reflection', result).map(d => d.line), [3,4,5,6])
+  assert.deepEqual(select('no-redundant-null-check', all).map(d => d.line), [3,5])
+  assert.deepEqual(select('no-redundant-null-check', disabled), [])
+})
+
 test('fully typed arrows forbid a duplicate binding type', () => {
   const allowed = 'const read = (): number => 1'
   const rejected = 'const read: () => number = (): number => 1'

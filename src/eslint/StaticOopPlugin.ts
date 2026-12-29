@@ -6,6 +6,7 @@ import { AccessRules } from '../rules/AccessRules.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
 import { FallbackRule } from '../rules/FallbackRule.js'
 import { FieldPresence } from '../rules/FieldPresence.js'
+import { NullComparison } from '../rules/NullComparison.js'
 import {
   StaticOop,
   type RestrictedSelector,
@@ -81,6 +82,7 @@ export interface PluginRules {
   readonly 'no-redundant-throws': Rule.RuleModule
   readonly 'no-redundant-option': Rule.RuleModule
   readonly 'no-redundant-nullable': Rule.RuleModule
+  readonly 'no-redundant-null-check': Rule.RuleModule
 }
 export interface Plugin {
   readonly meta: PluginMetadata
@@ -302,7 +304,7 @@ export class StaticOopPlugin {
         },
       )
     return {
-      meta: { name: 'static-oop-for-aot', version: '0.7.0' },
+      meta: { name: 'static-oop-for-aot', version: '0.8.0' },
       rules: {
         declarations: StaticOopPlugin.syntaxRule(...syntax.restrictedSyntax),
         'no-type-assertion': StaticOopPlugin.syntaxRule(
@@ -356,6 +358,12 @@ export class StaticOopPlugin {
         'no-redundant-nullable': presenceRule(
           'Reject nullable declarations with only non-null writes.',
           false,
+        ),
+        'no-redundant-null-check': StaticOopPlugin.sourceRule(
+          'Reject comparisons of non-nullable values with null or undefined.',
+          (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+            NullComparison.check(StaticOopPlugin.typed(context), source, report)
+          },
         ),
       },
     }

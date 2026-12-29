@@ -98,6 +98,14 @@ write is non-nullish. Both checks use the project's TypeScript types and run by
 default in typed mode. Each nullish default requires a reason
 on its owning declaration via `@fallback`.
 
+`static-oop/no-redundant-null-check` rejects equality and ordering comparisons
+between a non-nullable value and `null` or `undefined` in either order. It also
+checks `switch` cases, `Object.is` and `typeof value === 'undefined'`. The typed
+preset uses the type at the comparison site. Repeating a null check after
+narrowing to a present value is an error. Probing for a member with
+`typeof row.id === 'undefined'` also violates `static-oop/no-reflection`,
+even when the member is optional.
+
 `static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Only the method decorator imported as a named or namespace member from `@lilysandros/checked-exceptions` is exempt. Class expressions, other decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
 
 Use `staticOop({ rules: 'all' })` to enable every check or `staticOop({ rules: { 'static-oop/no-union': false, 'no-eval': true } })` to switch individual checks. Keys use the complete ESLint rule ID. Switches apply to every scope where the preset registers the rule and preserve its options. Syntax-only mode always excludes checks requiring a TypeScript program.

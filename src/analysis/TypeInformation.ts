@@ -5,6 +5,25 @@ export class TypeInformation {
   private constructor() {}
   private static readonly definitions: string = '@lilysandros/checked-exceptions'
 
+  public static isNonNull(type: ts.Type, checker: ts.TypeChecker): boolean {
+    return (
+      (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) === 0 &&
+      checker.isTypeAssignableTo(type, type.getNonNullableType())
+    )
+  }
+
+  public static isObjectMethod(method: ts.Signature['declaration'], name: string): boolean {
+    return (
+      typeof method !== 'undefined' &&
+      ts.isMethodSignature(method) &&
+      ts.isIdentifier(method.name) &&
+      method.name.text === name &&
+      ts.isInterfaceDeclaration(method.parent) &&
+      method.parent.name.text === 'ObjectConstructor' &&
+      method.getSourceFile().isDeclarationFile
+    )
+  }
+
   public static exceptionType(program: ts.Program): Option<ts.Type> {
     const checker: ts.TypeChecker = program.getTypeChecker()
     for (const file of program.getSourceFiles()) {

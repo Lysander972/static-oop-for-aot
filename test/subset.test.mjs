@@ -83,6 +83,7 @@ const allowed = [
   'public static full(rows:readonly number[]):number{return rows.length}',
   'public static mode(value:Mode):Mode{return value}',
   'public static map(values:ReadonlyMap<string,number>):boolean{return values.has("a")}',
+  'public static missingKey(values:ReadonlyMap<string,number>):boolean{return typeof values.get("a")==="undefined"}',
   '/** @fallback A missing entry has no accumulated score. */ public static fallback(m:ReadonlyMap<string,number>):number{return m.get("a") ?? 0}',
   'public static caught():void{try{Jobs.fail()}catch(err:unknown){if(err instanceof Failure)return;else{throw err}}}',
   'public static view():null{return null}',
@@ -158,6 +159,7 @@ const refused = [
   ['catch-dispatch','public static untyped():void{try{Jobs.ok()}§catch(err){if(err instanceof Failure)return;else{throw err}}}'],
   ['require-fallback-reason','public static missing(m:ReadonlyMap<string,number>):number{return m.get("a") §?? 0}'],
   ['no-redundant-arrow-type','public static duplicate():void{const run:§()=>void=():void=>Jobs.ok();run()}'],
+  ['no-redundant-null-check','public static missingId(id:number):boolean{return §typeof id==="undefined"}'],
   ['no-redundant-throws','@throws(§Failure) public static redundant():void{Jobs.ok()}'],
 ]
 test('every static-oop rule has an explicit negative fixture',()=>{

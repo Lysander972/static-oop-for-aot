@@ -47,6 +47,7 @@ export class Preset {
     ['static-oop/no-redundant-throws', 'error'],
     ['static-oop/no-redundant-option', 'error'],
     ['static-oop/no-redundant-nullable', 'error'],
+    ['static-oop/no-redundant-null-check', 'error'],
     ['unicorn/no-useless-fallback-in-spread', 'error'],
   ])
   public static configure(
@@ -140,6 +141,7 @@ export class Preset {
           'static-oop/list-subscript': 'off',
           'static-oop/no-redundant-option': 'off',
           'static-oop/no-redundant-nullable': 'off',
+          'static-oop/no-redundant-null-check': 'off',
         },
       })
     return configs.filter((entry: Linter.Config): boolean => entry.files?.length !== 0)

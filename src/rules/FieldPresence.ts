@@ -1,6 +1,7 @@
 import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
 import { Expression } from '../analysis/Expression.js'
+import { TypeInformation } from '../analysis/TypeInformation.js'
 
 interface Finding {
   readonly position: number
@@ -193,14 +194,7 @@ export class FieldPresence {
   private objectAssign(call: ts.CallExpression): void {
     const target: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
     if (target.isNone() || call.arguments.length < 2) return
-    const signature: Option<ts.SignatureDeclaration> = Option.fromUndefined(
-      this.checker.getResolvedSignature(call)?.getDeclaration(),
-    )
-    if (signature.isNone() || !ts.isMethodSignature(signature.value) ||
-        !ts.isIdentifier(signature.value.name) || signature.value.name.text !== 'assign' ||
-        !ts.isInterfaceDeclaration(signature.value.parent) ||
-        signature.value.parent.name.text !== 'ObjectConstructor' ||
-        !signature.value.getSourceFile().isDeclarationFile) return
+    if (!TypeInformation.isObjectMethod(this.checker.getResolvedSignature(call)?.declaration, 'assign')) return
     const context: ts.Type = this.checker.getTypeAtLocation(target.value)
     for (const source of call.arguments.slice(1)) {
       if (ts.isObjectLiteralExpression(source)) this.literal(source, context, false)
@@ -270,16 +264,11 @@ export class FieldPresence {
     if (annotation.isSome() && type.types.some((part: ts.Type): boolean =>
       (part.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0)) {
       const input: ts.Type = projected.isSome() ? projected.value : this.checker.getTypeAtLocation(Expression.memberExpression(value))
-      this.writes.set(field, this.nonNull(input) ? Presence.Nullable : Presence.Missing)
+      this.writes.set(field, TypeInformation.isNonNull(input, this.checker) ? Presence.Nullable : Presence.Missing)
     } else if (type.types.some((part: ts.Type): boolean => this.variant(part, 'None'))) {
       const present: boolean = projected.isSome() ? this.variant(projected.value, 'Some') : this.present(value)
       this.writes.set(field, present ? Presence.Boxed : Presence.Missing)
     }
-  }
-
-  private nonNull(type: ts.Type): boolean {
-    return (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) === 0 &&
-      this.checker.isTypeAssignableTo(type, type.getNonNullableType())
   }
 
   private variant(type: ts.Type, name: string): boolean {

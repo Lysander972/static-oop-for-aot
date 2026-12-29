@@ -9,6 +9,7 @@ import {
 import { Expression } from './Expression.js'
 import { FlowConditions, type FlowFact, type Guard } from './FlowConditions.js'
 import { StoredOperations } from './StoredOperations.js'
+import { TypeInformation } from './TypeInformation.js'
 interface TypePairs extends Map<ts.Type, Set<ts.Type>> {}
 interface VisitedNodes extends Set<ts.Node> {}
 interface WriteSource {
@@ -868,16 +869,7 @@ export class MethodWrites {
         if (property.isSome()) type = checker.getTypeOfSymbolAtLocation(property.value, owner)
       }
     }
-    const declaration: ts.Signature['declaration'] = type.getCallSignatures()[0]?.declaration
-    return (
-      typeof declaration !== 'undefined' &&
-      ts.isMethodSignature(declaration) &&
-      ts.isIdentifier(declaration.name) &&
-      declaration.name.text === 'assign' &&
-      ts.isInterfaceDeclaration(declaration.parent) &&
-      declaration.parent.name.text === 'ObjectConstructor' &&
-      declaration.getSourceFile().isDeclarationFile
-    )
+    return TypeInformation.isObjectMethod(type.getCallSignatures()[0]?.declaration, 'assign')
   }
 
   private static patch(
