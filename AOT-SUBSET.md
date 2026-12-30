@@ -97,7 +97,9 @@ export class Update {
 | `require-fallback-reason` | 所属方法、构造器或访问器上逐处说明 `@fallback` 理由 | `??`、`??=` 缺少登记，空理由或借用外层登记 |
 | `no-redundant-option` | 变量或字段可能写入 `None` | 变量或字段的所有赋值都保证为 `Some`，必须移除 `Option` 包装 |
 | `no-redundant-nullable` | 存在可能缺值的赋值路径 | 变量或字段的所有赋值都非空，必须移除多余的 `null`、`undefined` 或字段 `?` 标注 |
-| `no-redundant-null-check` | 比较位置的类型仍可能取到相应空值，如 `typeof map.get(key) === 'undefined'` | 非空值与 `null` 或 `undefined` 的任意相等、不等或大小比较，含左右互换、`switch` 分支、`Object.is` 和 `typeof x === 'undefined'`。控制流收窄为非空后再次判空也会报错 |
+| `no-redundant-null-check` | 比较结果仍有两种可能，如用 `typeof x === 'object'` 区分数组和 `undefined` | 非空值与 `null` 或 `undefined` 的相等、不等或大小比较。按当前位置的类型，`typeof` 与类型名的 `==`、`===`、`!=`、`!==` 比较恒真或恒假也报错。支持左右互换、`switch` 分支和 `Object.is` |
+
+`typeof` 检查覆盖 `object`、`function`、`string`、`number`、`boolean`、`bigint`、`symbol` 和 `undefined`。例如，数组和 `null` 的结果都是 `'object'`，两者的联合类型再判 `'object'` 就是冗余判断。若已在分支中收窄为字符串，再判 `'string'` 或 `'number'` 都会报错。
 
 实例及静态方法实现可使用 `@throws`。重载共享实现声明。构造器、访问器、对象方法、箭头和函数表达式从执行位置传递异常。接口或抽象签名关联项目内实现。保存、复制或返回回调本身不执行回调。调用时检查当时可达的元素，副本后续写入与原集合分开。
 

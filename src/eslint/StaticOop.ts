@@ -9,9 +9,21 @@ export interface CaughtErrorClassName {
   readonly argumentPosition: number
 }
 
+export interface SyntaxChecks {
+  readonly typeAssertions: boolean
+  readonly definiteAssignmentAssertions: boolean
+  readonly typePredicates: boolean
+  readonly optionalParameters: boolean
+  readonly optionalMembers: boolean
+  readonly undefinedTypes: boolean
+  readonly readonlyFields: boolean
+  readonly readonlyInputs: boolean
+  readonly topLevel: boolean
+  readonly standaloneFunctions: boolean
+}
+
 export interface SyntaxBundle {
-  readonly typeAssertion: RestrictedSelector
-  readonly fieldAssertion: RestrictedSelector
+  readonly assertions: readonly RestrictedSelector[]
   readonly exportedDeclarations: RestrictedSelector
   readonly restrictedSyntax: readonly RestrictedSelector[]
   readonly namedFailure: RestrictedSelector
@@ -51,18 +63,9 @@ export class StaticOop {
     ['no-template-curly-in-string', 'error'],
     ['no-var', 'error'],
     ['no-param-reassign', ['error', { props: true }]],
-    ['@typescript-eslint/prefer-readonly', 'error'],
     ['@typescript-eslint/no-unused-vars', 'off'],
     ['no-unsafe-finally', 'error'],
     ['no-implicit-coercion', ['error', { boolean: false }]],
-    ['@typescript-eslint/require-array-sort-compare', 'error'],
-    ['@typescript-eslint/switch-exhaustiveness-check', 'error'],
-    ['@typescript-eslint/no-unsafe-type-assertion', 'error'],
-    ['@typescript-eslint/no-unsafe-assignment', 'error'],
-    ['@typescript-eslint/no-unsafe-argument', 'error'],
-    ['@typescript-eslint/no-unsafe-call', 'error'],
-    ['@typescript-eslint/no-unsafe-member-access', 'error'],
-    ['@typescript-eslint/no-unsafe-return', 'error'],
     [
       '@typescript-eslint/ban-ts-comment',
       ['error', { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true }],
@@ -89,6 +92,22 @@ export class StaticOop {
     ],
     ['@typescript-eslint/no-extraneous-class', ['error', { allowStaticOnly: true }]],
     ['@typescript-eslint/no-invalid-void-type', ['error', { allowAsThisParameter: true }]],
+    ['@typescript-eslint/no-non-null-assertion', 'error'],
+  ])
+
+  public static readonly typedRules: ReadonlyMap<string, Linter.RuleEntry> = new Map<
+    string,
+    Linter.RuleEntry
+  >([
+    ['@typescript-eslint/prefer-readonly', 'error'],
+    ['@typescript-eslint/require-array-sort-compare', 'error'],
+    ['@typescript-eslint/switch-exhaustiveness-check', 'error'],
+    ['@typescript-eslint/no-unsafe-type-assertion', 'error'],
+    ['@typescript-eslint/no-unsafe-assignment', 'error'],
+    ['@typescript-eslint/no-unsafe-argument', 'error'],
+    ['@typescript-eslint/no-unsafe-call', 'error'],
+    ['@typescript-eslint/no-unsafe-member-access', 'error'],
+    ['@typescript-eslint/no-unsafe-return', 'error'],
     [
       '@typescript-eslint/strict-boolean-expressions',
       [
@@ -105,7 +124,6 @@ export class StaticOop {
       ],
     ],
     ['@typescript-eslint/no-unnecessary-condition', 'error'],
-    ['@typescript-eslint/no-non-null-assertion', 'error'],
   ])
 
   public static catchRules(
@@ -131,6 +149,7 @@ export class StaticOop {
     topLevelExceptions: string = '',
     exportExceptions: string = '',
     allowDefaultFunction: boolean = false,
+    checks: Partial<SyntaxChecks> = {},
   ): SyntaxBundle {
     const bareErrors: readonly string[] = [
       'Error',
@@ -148,66 +167,80 @@ export class StaticOop {
         exportExceptions,
       message: '直接导出 class、interface、enum 或 type 别名。',
     }
-    const standaloneFunction: RestrictedSelector = {
-      selector: allowDefaultFunction
-        ? 'FunctionDeclaration:not(ExportDefaultDeclaration > FunctionDeclaration)'
-        : 'FunctionDeclaration',
-      message: '函数行为放入类方法。',
-    }
-    const typeAssertion: RestrictedSelector = {
-      selector: 'TSAsExpression, TSTypeAssertion',
-      message: '禁止类型断言，请使用显式类型或控制流收窄。',
-    }
-    const fieldAssertion: RestrictedSelector = {
-      selector:
-        'PropertyDefinition[definite=true], AccessorProperty[definite=true], VariableDeclarator[definite=true]',
-      message: '禁止确定赋值断言 !，请在读取前完成初始化。',
-    }
-    const restrictedSyntax: RestrictedSelector[] = [
-      {
+    const assertions: RestrictedSelector[] = []
+    if (checks.typeAssertions !== false)
+      assertions.push({
+        selector: 'TSAsExpression, TSTypeAssertion',
+        message: '禁止类型断言，请使用显式类型或控制流收窄。',
+      })
+    if (checks.definiteAssignmentAssertions !== false)
+      assertions.push({
+        selector:
+          'PropertyDefinition[definite=true], AccessorProperty[definite=true], VariableDeclarator[definite=true]',
+        message: '禁止确定赋值断言 !，请在读取前完成初始化。',
+      })
+    const restrictedSyntax: RestrictedSelector[] = []
+    if (checks.typePredicates !== false)
+      restrictedSyntax.push({
         selector: 'TSTypePredicate',
         message: '禁止类型谓词 is；类型判断使用 instanceof 或结构化解析。',
-      },
-      {
+      })
+    if (checks.optionalParameters !== false)
+      restrictedSyntax.push({
         selector: 'Identifier[optional=true]',
         message: '禁止可选形参；缺省语义经 Option 或显式重载表达。',
-      },
-      {
+      })
+    if (checks.optionalMembers !== false)
+      restrictedSyntax.push({
         selector: 'TSPropertySignature[optional=true], TSMethodSignature[optional=true]',
         message: '禁止可选成员；可空语义经 Option 字段表达。',
-      },
-      {
+      })
+    if (checks.undefinedTypes !== false)
+      restrictedSyntax.push({
         selector: 'TSUndefinedKeyword',
         message: '类型注解禁止 undefined；可空语义经 Option 包装表达。',
-      },
-      {
+      })
+    if (checks.readonlyFields !== false)
+      restrictedSyntax.push({
         selector:
           'PropertyDefinition[accessibility!="private"][readonly!=true], TSParameterProperty[accessibility!="private"][readonly!=true]',
         message: '可变状态必须私有；对外字段必须只读。',
-      },
-      {
+      })
+    if (checks.readonlyInputs !== false) {
+      restrictedSyntax.push({
         selector:
           ':matches(FunctionExpression, ArrowFunctionExpression, TSMethodSignature, TSFunctionType) > Identifier.params > TSTypeAnnotation > TSArrayType',
         message: '数组输入必须使用 readonly 数组。',
-      },
-      {
+      })
+      restrictedSyntax.push({
         selector:
           ':matches(FunctionExpression, ArrowFunctionExpression, TSMethodSignature, TSFunctionType) > Identifier.params > TSTypeAnnotation > TSTypeReference' +
           StaticOop.attributes(['typeName.name'], ['Array', 'Map', 'Set']),
         message: '集合输入必须使用 ReadonlyArray、ReadonlyMap 或 ReadonlySet。',
-      },
-      {
+      })
+    }
+    if (checks.topLevel !== false) {
+      restrictedSyntax.push({
         selector:
           'Program > :not(ImportDeclaration):not(ClassDeclaration):not(TSInterfaceDeclaration):not(TSEnumDeclaration):not(TSTypeAliasDeclaration):not(ExportNamedDeclaration)' +
+          (allowDefaultFunction
+            ? ':not(ExportDefaultDeclaration[declaration.type="FunctionDeclaration"])'
+            : '') +
           topLevelExceptions,
         message: '顶层只允许 import、class、interface、enum、type 别名。',
-      },
-      {
+      })
+      restrictedSyntax.push({
         selector: 'Program > ExportNamedDeclaration > VariableDeclaration',
         message: '禁止顶层变量声明，包括导出的变量。',
-      },
-      standaloneFunction,
-    ]
+      })
+    }
+    if (checks.standaloneFunctions !== false)
+      restrictedSyntax.push({
+        selector: allowDefaultFunction
+          ? 'FunctionDeclaration:not(ExportDefaultDeclaration > FunctionDeclaration)'
+          : 'FunctionDeclaration',
+        message: '函数行为放入类方法。',
+      })
     const namedFailure: RestrictedSelector = {
       selector: [
         ':matches(NewExpression, CallExpression)' +
@@ -219,7 +252,7 @@ export class StaticOop {
       ].join(', '),
       message: '使用可按类型或代码识别的具名异常，并将诊断信息、上下文及原始原因分字段保存。',
     }
-    return { typeAssertion, fieldAssertion, exportedDeclarations, restrictedSyntax, namedFailure }
+    return { assertions, exportedDeclarations, restrictedSyntax, namedFailure }
   }
 
   public static attributes(paths: readonly string[], names: readonly string[]): string {

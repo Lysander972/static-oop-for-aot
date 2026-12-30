@@ -10,6 +10,7 @@ import { NullComparison } from '../rules/NullComparison.js'
 import {
   StaticOop,
   type RestrictedSelector,
+  type SyntaxChecks,
   type SyntaxBundle,
   type CaughtErrorClassName,
 } from './StaticOop.js'
@@ -23,6 +24,7 @@ import { Option } from '@bloodyowl/boxed'
 export interface PluginOptions {
   readonly files: readonly string[]
   readonly tests: readonly string[]
+  readonly ignores: readonly string[]
   readonly typed: boolean
   readonly parserOptions: Linter.ParserOptions
   readonly errorClassNames: readonly CaughtErrorClassName[]
@@ -31,6 +33,7 @@ export interface PluginOptions {
   readonly topLevelExceptions: string
   readonly exportExceptions: string
   readonly allowDefaultFunction: boolean
+  readonly syntax: Partial<SyntaxChecks>
   readonly dictionaryTag: string
   readonly externalInputTag: string
   readonly modulePathTag: string
@@ -186,37 +189,41 @@ export class StaticOopPlugin {
       options.topLevelExceptions,
       options.exportExceptions,
       options.allowDefaultFunction,
+      options.syntax,
     )
-    const exceptions: WeakMap<ts.Program, CheckedExceptionRules> = new WeakMap()
+    const perProgram = <T>(
+      analyze: (program: ts.Program) => T,
+    ): ((context: Rule.RuleContext) => T) => {
+      const cache: WeakMap<ts.Program, T> = new WeakMap()
+      return (context: Rule.RuleContext): T => {
+        const program: ts.Program = StaticOopPlugin.typed(context)
+        const cached: Option<T> = Option.fromUndefined(cache.get(program))
+        if (cached.isSome()) return cached.value
+        const analysis: T = analyze(program)
+        cache.set(program, analysis)
+        return analysis
+      }
+    }
+    const exceptions: (context: Rule.RuleContext) => CheckedExceptionRules = perProgram(
+      (program: ts.Program): CheckedExceptionRules => new CheckedExceptionRules(program),
+    )
     const exceptionRule = (description: string, redundant: boolean): Rule.RuleModule =>
       StaticOopPlugin.sourceRule(
         description,
         (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
-          const program: ts.Program = StaticOopPlugin.typed(context)
-          const cached: Option<CheckedExceptionRules> = Option.fromUndefined(
-            exceptions.get(program),
-          )
-          const checker: CheckedExceptionRules = cached.isSome()
-            ? cached.value
-            : new CheckedExceptionRules(program)
-          if (cached.isNone()) exceptions.set(program, checker)
-          const findings: ReturnType<CheckedExceptionRules['check']> = checker.check(source)
+          const findings: ReturnType<CheckedExceptionRules['check']> =
+            exceptions(context).check(source)
           for (const item of redundant ? findings.redundant : findings.entries)
             report(item.position, item.message)
         },
       )
-    const fields: WeakMap<ts.Program, FieldPresence> = new WeakMap()
+    const fields: (context: Rule.RuleContext) => FieldPresence = perProgram(FieldPresence.check)
     const presenceRule = (description: string, boxed: boolean): Rule.RuleModule =>
       StaticOopPlugin.sourceRule(
         description,
         (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
-          const program: ts.Program = StaticOopPlugin.typed(context)
-          const cached: Option<FieldPresence> = Option.fromUndefined(fields.get(program))
-          const analysis: FieldPresence = cached.isSome()
-            ? cached.value
-            : FieldPresence.check(program)
-          if (cached.isNone()) fields.set(program, analysis)
-          for (const item of analysis.findings(source, boxed)) report(item.position, item.message)
+          for (const item of fields(context).findings(source, boxed))
+            report(item.position, item.message)
         },
       )
     const typeRule = (selector: string, description: string): Rule.RuleModule => ({
@@ -253,10 +260,9 @@ export class StaticOopPlugin {
             context.cwd,
             resolve(context.cwd, context.filename),
           ).replaceAll('\\', '/')
-          const before: string =
-            options.strict === true && rule !== StyleRule.Union
-              ? ''
-              : Option.fromUndefined(options.baseline?.get(path)).getOr('')
+          const before: string = options.strict === true
+            ? ''
+            : Option.fromUndefined(options.baseline?.get(path)).getOr('')
           StaticRules.check(
             source,
             before,
@@ -304,13 +310,10 @@ export class StaticOopPlugin {
         },
       )
     return {
-      meta: { name: 'static-oop-for-aot', version: '0.8.0' },
+      meta: { name: 'static-oop-for-aot', version: '0.9.0' },
       rules: {
         declarations: StaticOopPlugin.syntaxRule(...syntax.restrictedSyntax),
-        'no-type-assertion': StaticOopPlugin.syntaxRule(
-          syntax.typeAssertion,
-          syntax.fieldAssertion,
-        ),
+        'no-type-assertion': StaticOopPlugin.syntaxRule(...syntax.assertions),
         'named-exports': StaticOopPlugin.syntaxRule(syntax.exportedDeclarations),
         'named-errors': StaticOopPlugin.syntaxRule(syntax.namedFailure),
         'no-inline-object': typeRule('TSTypeLiteral', 'Require named object contracts.'),
@@ -360,7 +363,7 @@ export class StaticOopPlugin {
           false,
         ),
         'no-redundant-null-check': StaticOopPlugin.sourceRule(
-          'Reject comparisons of non-nullable values with null or undefined.',
+          'Reject redundant null, undefined and typeof comparisons.',
           (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
             NullComparison.check(StaticOopPlugin.typed(context), source, report)
           },

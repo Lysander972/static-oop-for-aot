@@ -26,9 +26,6 @@ export class Preset {
     string,
     Linter.RuleEntry
   >([
-    ['static-oop/declarations', 'error'],
-    ['static-oop/no-type-assertion', 'error'],
-    ['static-oop/named-exports', 'error'],
     ['static-oop/named-errors', 'error'],
     ['static-oop/no-inline-object', 'error'],
     ['static-oop/nominal-class', 'error'],
@@ -37,39 +34,41 @@ export class Preset {
     ['static-oop/no-any', 'error'],
     ['static-oop/no-computed-type', 'error'],
     ['static-oop/no-redundant-arrow-type', 'error'],
-    ['static-oop/no-union', 'error'],
     ['static-oop/no-reflection', 'error'],
     ['static-oop/no-internal-unknown', 'error'],
     ['static-oop/catch-dispatch', 'error'],
-    ['static-oop/require-fallback-reason', 'error'],
+    ['unicorn/no-useless-fallback-in-spread', 'error'],
+  ])
+  private static readonly typedImplementationRules: ReadonlyMap<string, Linter.RuleEntry> = new Map<
+    string,
+    Linter.RuleEntry
+  >([
     ['static-oop/list-subscript', 'error'],
     ['static-oop/checked-exceptions', 'error'],
     ['static-oop/no-redundant-throws', 'error'],
     ['static-oop/no-redundant-option', 'error'],
     ['static-oop/no-redundant-nullable', 'error'],
     ['static-oop/no-redundant-null-check', 'error'],
-    ['unicorn/no-useless-fallback-in-spread', 'error'],
   ])
   public static configure(
     options: Partial<PluginOptions>,
     all: boolean,
-    override: ReadonlyMap<string, boolean>,
+    override: ReadonlyMap<string, Linter.RuleEntry>,
   ): Linter.Config[] {
     const unknown: Set<string> = new Set(override.keys())
-    const select = (rules: ReadonlyMap<string, Linter.RuleEntry>): Linter.RulesRecord => {
+    const typed: boolean = options.typed !== false
+    const select = (
+      rules: ReadonlyMap<string, Linter.RuleEntry>,
+      typedRules: ReadonlyMap<string, Linter.RuleEntry>,
+    ): Linter.RulesRecord => {
       const settings: Map<string, Linter.RuleEntry> = new Map()
-      for (const [id, setting] of rules) {
-        const enabled: Option<boolean> = all
-          ? Option.Some(true)
-          : Option.fromUndefined(override.get(id))
-        if (enabled.isNone()) {
-          settings.set(id, setting)
-          continue
-        }
-        if (typeof enabled.value !== 'boolean')
-          throw new RuleConfigurationError('Invalid static-oop rule switch: ', [id])
+      for (const [id, setting] of [...rules, ...typedRules]) {
         unknown.delete(id)
-        settings.set(id, enabled.value ? (setting === 'off' ? 'error' : setting) : 'off')
+        if (!typed && typedRules.has(id)) continue
+        const selected: Linter.RuleEntry = Option.fromUndefined(override.get(id)).getOr(
+          all ? 'error' : setting,
+        )
+        settings.set(id, selected === 'error' && setting !== 'off' ? setting : selected)
       }
       return Object.fromEntries(settings)
     }
@@ -77,13 +76,17 @@ export class Preset {
     const implementation: readonly string[] = Option.fromUndefined(options.files).getOr(
       Preset.typescript,
     )
-    const typed: boolean = options.typed !== false
+    const tests: readonly string[] = Option.fromUndefined(options.tests).getOr([])
+    const files: string[] = [...implementation, ...tests]
+    const ignores: string[] = [...Option.fromUndefined(options.ignores).getOr([])]
     const parserOptions: Linter.ParserOptions = Option.fromUndefined(options.parserOptions).getOr(
       typed ? { projectService: true } : {},
     )
     const configs: Linter.Config[] = [
       {
         name: Preset.rule('plugins'),
+        files,
+        ignores,
         plugins: {
           'static-oop': { ...current, rules: { ...current.rules } },
           unicorn,
@@ -92,7 +95,8 @@ export class Preset {
       },
       {
         name: Preset.rule('typescript'),
-        files: Preset.typescript,
+        files,
+        ignores,
         languageOptions: {
           parser: tseslint.parser,
           parserOptions: { jsDocParsingMode: 'all', ...parserOptions },
@@ -107,43 +111,26 @@ export class Preset {
             ['static-oop/no-type-assertion', 'error'],
             ['static-oop/named-exports', 'error'],
             ['static-oop/no-union', 'error'],
+            ['static-oop/require-fallback-reason', 'error'],
           ]),
-        ),
-      },
-      {
-        name: Preset.rule('fallback'),
-        files: [...implementation, ...Option.fromUndefined(options.tests).getOr([])],
-        rules: select(
-          new Map<string, Linter.RuleEntry>([['static-oop/require-fallback-reason', 'error']]),
+          StaticOop.typedRules,
         ),
       },
       {
         name: Preset.rule('implementation'),
         files: [...implementation],
+        ignores: [...ignores, ...tests],
         rules: select(
           new Map([
             ...Preset.implementationRules,
             ...StaticOop.catchRules(options.errorClassNames),
           ]),
+          Preset.typedImplementationRules,
         ),
       },
     ]
     if (unknown.size > 0)
       throw new RuleConfigurationError('Unknown static-oop rules: ', [...unknown])
-    if (!typed)
-      configs.push({
-        ...tseslint.configs.disableTypeChecked,
-        files: Preset.typescript,
-        rules: {
-          ...tseslint.configs.disableTypeChecked.rules,
-          'static-oop/checked-exceptions': 'off',
-          'static-oop/no-redundant-throws': 'off',
-          'static-oop/list-subscript': 'off',
-          'static-oop/no-redundant-option': 'off',
-          'static-oop/no-redundant-nullable': 'off',
-          'static-oop/no-redundant-null-check': 'off',
-        },
-      })
     return configs.filter((entry: Linter.Config): boolean => entry.files?.length !== 0)
   }
 }

@@ -20,6 +20,48 @@ export default [ ...plugin.configs.recommended ]
 Run ESLint normally. The preset uses the TypeScript project service by default.
 Supply `parserOptions` to share an existing project.
 
+## Configuration
+
+Use `staticOop` to select files, switch individual checks or replace ESLint rule options.
+
+```js
+import { staticOop } from 'static-oop-for-aot'
+
+export default staticOop({
+  files: ['src/**/*.ts'],
+  tests: ['src/**/*.test.ts'],
+  ignores: ['src/generated/**'],
+  syntax: { optionalMembers: false, definiteAssignmentAssertions: false },
+  rules: {
+    'static-oop/no-union': false,
+    '@typescript-eslint/no-unused-vars': true,
+    'no-param-reassign': ['warn', { props: false }],
+    eqeqeq: ['error', 'always', { null: 'ignore' }],
+  },
+})
+```
+
+- `files` defaults to all TS, TSX, MTS and CTS files. Supplying it scopes the parser,
+  plugins and rules together. Files matched by `tests` receive the shared TypeScript
+  checks, including fallback documentation, and skip implementation checks even
+  when they also match `files`. `ignores` excludes files from the entire preset.
+- `rules: 'all'` enables every available check. In a rule map, `true` preserves
+  the preset parameters, `false` disables the rule and an ESLint tuple replaces
+  its severity and parameters. Omitted rules retain their defaults.
+- `typed: false` skips rules that require a TypeScript program, including with
+  `rules: 'all'`. Other ESLint configurations retain their own rule settings.
+- `syntax` controls individual restrictions within `static-oop/declarations`
+  (`typePredicates`, `optionalParameters`, `optionalMembers`, `undefinedTypes`,
+  `readonlyFields`, `readonlyInputs`, `topLevel`, `standaloneFunctions`) and
+  `static-oop/no-type-assertion` (`typeAssertions`, `definiteAssignmentAssertions`).
+  Each defaults to `true`. Set `allowDefaultFunction: true` to allow a default
+  function export while keeping other top-level restrictions.
+- `baseline` maps project-relative paths to previous source text for `no-union`,
+  `no-reflection`, `no-internal-unknown` and `catch-dispatch`. Set `strict: true`
+  to check the full source for all four rules.
+
+## Static checks
+
 `static-oop/no-type-assertion` rejects both forms of type assertion and definite
 assignment assertions on variables, fields and auto-accessors. Initialize each value
 before use. The typed preset checks unsafe assignments, arguments, member access,
@@ -100,15 +142,18 @@ on its owning declaration via `@fallback`.
 
 `static-oop/no-redundant-null-check` rejects equality and ordering comparisons
 between a non-nullable value and `null` or `undefined` in either order. It also
-checks `switch` cases, `Object.is` and `typeof value === 'undefined'`. The typed
-preset uses the type at the comparison site. Repeating a null check after
-narrowing to a present value is an error. Probing for a member with
+rejects `typeof` comparisons with `==`, `===`, `!=` or `!==` when the type at the
+comparison site makes the result always true or always false. The rule covers
+all eight `typeof` results, either operand order, `switch` cases and `Object.is`.
+
+For example, `typeof value === 'object'` distinguishes an array from
+`undefined`. Repeating it inside the array branch is an error. The same check
+is already redundant for an array or `null` because both produce `'object'`.
+Probing for a member with
 `typeof row.id === 'undefined'` also violates `static-oop/no-reflection`,
 even when the member is optional.
 
 `static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Only the method decorator imported as a named or namespace member from `@lilysandros/checked-exceptions` is exempt. Class expressions, other decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
-
-Use `staticOop({ rules: 'all' })` to enable every check or `staticOop({ rules: { 'static-oop/no-union': false, 'no-eval': true } })` to switch individual checks. Keys use the complete ESLint rule ID. Switches apply to every scope where the preset registers the rule and preserve its options. Syntax-only mode always excludes checks requiring a TypeScript program.
 
 The typed rule rejects writes to declared instance and static methods, including assignment through a typed alias, destructuring, deletion and overlapping `Object.assign` keys. Override methods in a subclass. Keep replaceable callbacks in function-valued fields. Setters and ordinary data fields remain writable.
 
@@ -135,4 +180,10 @@ When passing or returning an object, preserve its method signatures. A method su
 
 Emitters can construct `new DispatchPlan(program.getTypeChecker(), sources)` once per program. `plan.isIntermediate(declaration)` identifies internal base classes used only for inheritance, types or ordinary `instanceof`. A constructor passed to a factory, exported, stored or constructed retains its inherited slots. The plan preserves the prototype chain and assumes the emitter has checked `StaticDispatch.violates`.
 
-`npm run check` builds the local plugin, checks the architecture with requirements-trace and lints src with that build. The preset includes Unicorn and ESLint Comments. The optional baseline is a map of project-relative paths to previous source text. Without it, checks apply to all declarations. The typed option defaults to true. Setting it to false is for syntax-only use without a TypeScript project.
+## Development
+
+`npm run check` builds the plugin, checks the architecture with requirements-trace,
+lints the source with the local build and runs `npm run check:duplicates`.
+The last step runs jscpd on this library's `src` with a zero duplication threshold.
+The exported presets use static ESLint checks only. Installing the package as a
+dependency leaves jscpd out of the consumer's dependency tree.

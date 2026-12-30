@@ -63,7 +63,9 @@ export type RuleId =
   | 'unicorn/no-useless-fallback-in-spread'
 
 export interface StaticOopOptions extends Partial<PluginOptions> {
-  readonly rules?: 'all' | Partial<Record<RuleId, boolean>>
+  readonly rules?:
+    | 'all'
+    | Partial<Record<RuleId, boolean | readonly [Linter.RuleSeverity, ...unknown[]]>>
 }
 export declare function staticOop(options?: StaticOopOptions): Linter.Config[]
 declare const plugin: ESLint.Plugin &

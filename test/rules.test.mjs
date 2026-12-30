@@ -97,6 +97,74 @@ test('null checks use flow types, generic constraints and the actual comparison 
   assert.deepEqual(select('no-redundant-null-check', result).map(d => d.line), [5,8,9,10,11,13,14,16])
 })
 
+test('typeof rejects fixed matches and mismatches for every tag, operator and operand order', () => {
+  const parameters = {
+    object: 'Row', function: '() => void', string: 'string', number: 'number',
+    boolean: 'boolean', bigint: 'bigint', symbol: 'symbol', undefined: 'undefined',
+  }
+  const args = Object.entries(parameters).map(([tag, type]) => `v_${tag}: ${type}`)
+  const comparisons = Object.keys(parameters).flatMap(tag =>
+    ['==', '===', '!=', '!=='].flatMap(op =>
+      [tag, tag === 'string' ? 'object' : 'string'].flatMap(target =>
+        [`typeof v_${tag} ${op} "${target}"`, `"${target}" ${op} (typeof v_${tag})`])))
+  const source = ['interface Row { id: number }', `function check(${args.join(', ')}) {`,
+    ...comparisons, '}'].join('\n')
+  const result = linter.verify(source, staticOop({
+    parserOptions: {programs: [compileChecked(source)]},
+    rules: {'@typescript-eslint/no-unnecessary-condition': false, eqeqeq: false},
+  }), fileName)
+  assert.deepEqual(select('no-redundant-null-check', result).map(d => [d.line, d.column, d.severity]),
+    comparisons.map((_, i) => [i + 3, 1, 2]))
+})
+
+test('typeof only rejects comparisons whose outcome is known at that use', () => {
+  const source = [
+    'class Row { id = 1 }',
+    'function check<T, S extends "a" | "b">(raw: T, name: S, input: unknown, data: any,',
+    '    row: Row | null, opt: Row | undefined, item: Row | string, fn: Row | (() => void),',
+    '    values: readonly number[], label: string, key: string & { brand: true }) {',
+    '  typeof raw === "string"',
+    '  typeof input !== "object"',
+    '  typeof data == "number"',
+    '  typeof opt === "object"',
+    '  typeof fn !== "function"',
+    '  typeof fn === "object"',
+    '  typeof row === "object"',
+    '  typeof row !== "undefined"',
+    '  typeof name === "string"',
+    '  typeof item !== "boolean"',
+    '  typeof values === "object"',
+    '  typeof Row === "function"',
+    '  typeof key === "string"',
+    '  typeof values === label',
+    '  label === "object"',
+    '  if (typeof item === "string") {',
+    '    typeof item !== "string"',
+    '  } else {',
+    '    const tag = "object"',
+    '    tag == typeof item',
+    '  }',
+    '  if (typeof input === "function") typeof input !== "function"',
+    '  if (typeof opt === "undefined") return',
+    '  Object.is(typeof opt, "object")',
+    '  switch (typeof opt) { case "object": break }',
+    '}',
+    'function constrained<T extends string | number>(value: T | undefined, input: unknown) {',
+    '  typeof value === "string"',
+    '  typeof value !== "undefined"',
+    '  typeof value === "boolean"',
+    '  if (input != null) {',
+    '    typeof input === "string"',
+    '    typeof input !== "undefined"',
+    '  }',
+    '  if (typeof input === "object") typeof input !== "object"',
+    '}',
+  ].join('\n')
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [compileChecked(source)]}}), fileName)
+  assert.deepEqual(select('no-redundant-null-check', result).map(d => d.line),
+    [11,12,13,14,15,16,17,21,24,26,28,29,34,37,39])
+})
+
 test('probing a member is reflection even when the null check rule is disabled', () => {
   const source = [
     'interface Row { readonly id: number; label?: string; run(): void }',
@@ -113,7 +181,7 @@ test('probing a member is reflection even when the null check rule is disabled',
   const disabled = verify({'static-oop/no-redundant-null-check': false})
   for (const result of [all, disabled, lint(source)])
     assert.deepEqual(select('no-reflection', result).map(d => d.line), [3,4,5,6])
-  assert.deepEqual(select('no-redundant-null-check', all).map(d => d.line), [3,5])
+  assert.deepEqual(select('no-redundant-null-check', all).map(d => d.line), [3,5,6])
   assert.deepEqual(select('no-redundant-null-check', disabled), [])
 })
 
@@ -788,6 +856,7 @@ test('union identity survives whitespace but cannot move between declarations', 
   const before = 'interface Job { input: string | null }'
   const baseline = new Map([['sample.ts',before]])
   assert.deepEqual(select('no-union',lint('\n'+before,{baseline})),[])
+  assert.equal(select('no-union', lint(before, {baseline, strict: true})).length, 1)
   assert.equal(select('no-union',lint(before.replace('input','output'),{baseline})).length,1)
   assert.equal(select('no-union',lint('type X = T[keyof T]')).length,1)
 })
@@ -953,10 +1022,91 @@ test('switches apply across scopes, retain other diagnostics and never mutate th
 
 test('allowing a default page function keeps other declarations checked', () => {
   const result = lint('export default function Page() {}\nfunction extra() {}', {
-    topLevelExceptions: ':not(ExportDefaultDeclaration)',
     allowDefaultFunction: true,
   })
   assert.deepEqual([...new Set(select('declarations', result).map(m => m.line))], [2])
+  assert.equal(select('declarations', lint('export default 1', {allowDefaultFunction: true})).length, 1)
+})
+
+test('the copy detector is a development check only', () => {
+  assert.ok(manifest.devDependencies.jscpd)
+  assert.ok(!manifest.dependencies.jscpd && !manifest.peerDependencies.jscpd)
+  for (const preset of [plugin.configs.recommended, staticOop({rules: 'all'})]) {
+    for (const entry of preset) {
+      assert.ok(!Object.keys(entry.plugins ?? {}).some(id => id.includes('jscpd')))
+      assert.ok(!Object.keys(entry.rules ?? {}).some(id => id.includes('jscpd')))
+    }
+  }
+  assert.throws(() => staticOop({rules: {jscpd: true}}), /Unknown static-oop rules/)
+})
+
+test('ESLint tuples replace preset parameters and severity without changing defaults', () => {
+  const code = 'class X { f(x) { x.prop = 1; x = 2; return x == null } }'
+  const check = rules => lint(code, {rules})
+    .filter(d => d.fatal || ['no-param-reassign', 'eqeqeq'].includes(d.ruleId))
+    .map(d => [d.ruleId, d.severity])
+  assert.deepEqual(check({
+    'no-param-reassign': ['warn', {props: false}],
+    eqeqeq: ['error', 'always', {null: 'ignore'}],
+  }), [['no-param-reassign', 1]])
+  assert.deepEqual(check({'no-param-reassign': true}), [
+    ['no-param-reassign', 2], ['no-param-reassign', 2], ['eqeqeq', 2],
+  ])
+})
+
+test('syntax switches control each restriction independently', () => {
+  const cases = {
+    typePredicates: 'interface X { f(x: number): x is 1 }',
+    optionalParameters: 'interface X { f(x?: number): void }',
+    optionalMembers: 'interface X { x?: number }',
+    undefinedTypes: 'interface X { x: undefined }',
+    readonlyFields: 'class X { public x = 1 }',
+    readonlyInputs: 'interface X { f(a: string[], b: Map<string, number>): void }',
+    topLevel: 'const x = 1',
+    standaloneFunctions: 'class X { f() { function nested() {} } }',
+    typeAssertions: 'class X { private x = 1 as number }',
+    definiteAssignmentAssertions: 'class X { private x!: number }',
+  }
+  const code = Object.values(cases).join('\n')
+  const diagnostics = syntax => lint(code, {syntax})
+    .filter(d => d.fatal || ['static-oop/declarations', 'static-oop/no-type-assertion'].includes(d.ruleId))
+    .map(d => d.line)
+  const expected = [1, 2, 3, 4, 5, 6, 6, 7, 8, 9, 10]
+  assert.deepEqual(diagnostics({}), expected)
+  for (const [i, name] of Object.keys(cases).entries()) {
+    assert.deepEqual(diagnostics({[name]: false}), expected.filter(line => line !== i + 1), name)
+  }
+})
+
+test('file scopes isolate plugins, test checks and exclusions', () => {
+  const configs = [
+    ...staticOop({
+      typed: false,
+      files: ['src/**/*.ts'],
+      tests: ['src/**/*.test.ts'],
+      ignores: ['src/generated/**'],
+    }),
+    ...staticOop({typed: false, files: ['pages/**/*.ts'], allowDefaultFunction: true}),
+  ]
+  const verify = file => linter.verify('export default function Page(x: any) { return x ?? 1 }', configs, file)
+    .filter(d => d.fatal || d.ruleId?.startsWith('static-oop/')).map(d => d.ruleId)
+  assert.deepEqual(verify('src/generated/a.ts'), [])
+  assert.deepEqual(verify('unrelated.ts'), [])
+  assert.deepEqual(verify('src/a.test.ts'), [
+    'static-oop/declarations', 'static-oop/declarations', 'static-oop/require-fallback-reason',
+  ])
+  assert.deepEqual(verify('pages/a.ts'), ['static-oop/no-any', 'static-oop/require-fallback-reason'])
+  assert.ok(verify('src/a.ts').includes('static-oop/no-any'))
+})
+
+test('syntax-only mode leaves unrelated rules and parser settings alone', () => {
+  const configs = staticOop({typed: false, rules: 'all', parserOptions: {jsDocParsingMode: 'none'}})
+  const rules = Object.assign({}, ...configs.map(entry => entry.rules))
+  assert.equal(configs.find(entry => entry.languageOptions).languageOptions.parserOptions.jsDocParsingMode, 'none')
+  assert.ok(!Object.hasOwn(rules, '@typescript-eslint/no-floating-promises'))
+  assert.ok(!Object.hasOwn(rules, 'static-oop/checked-exceptions'))
+  assert.ok(!Object.hasOwn(rules, '@typescript-eslint/no-unsafe-assignment'))
+  assert.equal(rules['@typescript-eslint/no-unused-vars'], 'error')
 })
 
 test('all covers every registered rule and a single switch disables every occurrence', () => {

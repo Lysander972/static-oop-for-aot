@@ -745,21 +745,7 @@ export class MethodWrites {
           )
       }
     }
-    if (
-      binding.isSome() &&
-      ts.isVariableDeclaration(binding.value) &&
-      ts.isVariableDeclarationList(binding.value.parent) &&
-      ts.isForOfStatement(binding.value.parent.parent)
-    ) {
-      const loop: ts.ForOfStatement = binding.value.parent.parent
-      const entries: Option<readonly ts.Expression[]> = Option.fromUndefined(
-        StoredOperations.read(loop.expression, loop, checker),
-      )
-      if (entries.isSome())
-        return entries.value.some((item: ts.Expression): boolean =>
-          MethodWrites.isAssign(item, checker, seen),
-        )
-    }
+    let loopBinding: Option<ts.Declaration> = binding
     if (
       binding.isSome() &&
       ts.isBindingElement(binding.value) &&
@@ -778,21 +764,23 @@ export class MethodWrites {
             )
         }
       }
-      if (
-        binding.value.parent.elements[1] === binding.value &&
-        ts.isVariableDeclaration(owner) &&
-        ts.isVariableDeclarationList(owner.parent) &&
-        ts.isForOfStatement(owner.parent.parent)
-      ) {
-        const loop: ts.ForOfStatement = owner.parent.parent
-        const entries: Option<readonly ts.Expression[]> = Option.fromUndefined(
-          StoredOperations.read(loop.expression, loop, checker),
+      if (binding.value.parent.elements[1] === binding.value && ts.isVariableDeclaration(owner))
+        loopBinding = Option.Some(owner)
+    }
+    if (
+      loopBinding.isSome() &&
+      ts.isVariableDeclaration(loopBinding.value) &&
+      ts.isVariableDeclarationList(loopBinding.value.parent) &&
+      ts.isForOfStatement(loopBinding.value.parent.parent)
+    ) {
+      const loop: ts.ForOfStatement = loopBinding.value.parent.parent
+      const entries: Option<readonly ts.Expression[]> = Option.fromUndefined(
+        StoredOperations.read(loop.expression, loop, checker),
+      )
+      if (entries.isSome())
+        return entries.value.some((item: ts.Expression): boolean =>
+          MethodWrites.isAssign(item, checker, seen),
         )
-        if (entries.isSome())
-          return entries.value.some((item: ts.Expression): boolean =>
-            MethodWrites.isAssign(item, checker, seen),
-          )
-      }
     }
     if (ts.isElementAccessExpression(callee)) {
       const entries: Option<readonly ts.Expression[]> = Option.fromUndefined(
