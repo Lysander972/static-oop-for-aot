@@ -194,7 +194,7 @@ export class StaticOopPlugin {
     }
     return Option.None()
   }
-  public static create(options: Partial<PluginOptions>): Plugin {
+  public static create(options: Partial<PluginOptions>, metadata: PluginMetadata): Plugin {
     const syntax: SyntaxBundle = StaticOop.syntax(
       Option.fromUndefined(options.topLevelExceptions).getOr(''),
       Option.fromUndefined(options.exportExceptions).getOr(''),
@@ -334,7 +334,7 @@ export class StaticOopPlugin {
         },
       )
     return {
-      meta: { name: 'static-oop-for-aot', version: '0.10.2' },
+      meta: { name: metadata.name, version: metadata.version },
       rules: {
         declarations: StaticOopPlugin.syntaxRule(...syntax.restrictedSyntax),
         'no-type-assertion': StaticOopPlugin.syntaxRule(...syntax.assertions),

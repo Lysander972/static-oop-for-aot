@@ -266,7 +266,10 @@ test('missing and redundant throws can be switched independently', () => {
 })
 
 test('plugin metadata identifies the published rules', () => {
-  assert.deepEqual(plugin.meta, {name:manifest.name, version:manifest.version})
+  const expected = {name:manifest.name, version:manifest.version}
+  assert.deepEqual(plugin.meta, expected)
+  const registration = plugin.configs.recommended.find(config => config.name === 'static-oop/plugins')
+  assert.deepEqual(registration.plugins['static-oop'].meta, expected)
 })
 
 test('only the package method decorator is exempt, including renamed imports', (t) => {

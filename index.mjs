@@ -1,5 +1,7 @@
 import { Preset } from './dist/index.js'
+import { StaticOopPlugin } from './dist/eslint/StaticOopPlugin.js'
 import { LibraryAllow } from './dist/rules/ClosedWorld.js'
+import manifest from './package.json' with { type: 'json' }
 
 export { StaticDispatch } from './dist/analysis/StaticDispatch.js'
 export { DispatchPlan } from './dist/analysis/DispatchPlan.js'
@@ -23,7 +25,12 @@ export function staticOop(options = {}) {
       else throw new TypeError('Invalid static-oop rule switch: ' + id)
     }
   }
-  return Preset.configure({ ...options, whitelist: libraryTable(options.whitelist) }, all, overrides)
+  return Preset.configure(
+    { ...options, whitelist: libraryTable(options.whitelist) },
+    all,
+    overrides,
+    manifest,
+  )
 }
 
-export default { ...Preset.plugin, configs: { recommended: staticOop() } }
+export default { ...StaticOopPlugin.create({}, manifest), configs: { recommended: staticOop() } }

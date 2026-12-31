@@ -17,7 +17,6 @@ class RuleConfigurationError extends TypeError {
 }
 export class Preset {
   private constructor() {}
-  public static readonly plugin: Plugin = StaticOopPlugin.create({})
   private static readonly typescript: string[] = ['**/*.{ts,tsx,mts,cts}']
   private static rule(name: string): string {
     return StaticDispatch.pluginNamespace + '/' + name
@@ -57,6 +56,7 @@ export class Preset {
     options: Partial<PluginOptions>,
     all: boolean,
     override: ReadonlyMap<string, Linter.RuleEntry>,
+    metadata: Plugin['meta'],
   ): Linter.Config[] {
     const unknown: Set<string> = new Set(override.keys())
     const typed: boolean = Option.fromUndefined(options.typed).getOr(true)
@@ -76,7 +76,7 @@ export class Preset {
       // eslint-disable-next-line static-oop/no-reflection -- ESLint RulesRecord 需要规则键对象
       return Object.fromEntries(settings)
     }
-    const current: Plugin = StaticOopPlugin.create(options)
+    const current: Plugin = StaticOopPlugin.create(options, metadata)
     const implementation: readonly string[] = Option.fromUndefined(options.files).getOr(
       Preset.typescript,
     )

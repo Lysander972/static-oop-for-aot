@@ -1,6 +1,5 @@
 import type { Linter, ESLint } from 'eslint'
-import type { PluginOptions, PluginRules } from './dist/eslint/StaticOopPlugin.js'
-import type { Preset } from './dist/index.js'
+import type { Plugin, PluginOptions, PluginRules } from './dist/eslint/StaticOopPlugin.js'
 
 export { StaticDispatch } from './dist/analysis/StaticDispatch.js'
 export { DispatchPlan } from './dist/analysis/DispatchPlan.js'
@@ -74,5 +73,5 @@ export interface StaticOopOptions extends Omit<Partial<PluginOptions>, 'whitelis
 }
 export declare function staticOop(options?: StaticOopOptions): Linter.Config[]
 declare const plugin: ESLint.Plugin &
-  typeof Preset.plugin & { configs: { recommended: Linter.Config[] } }
+  Plugin & { configs: { recommended: Linter.Config[] } }
 export default plugin
