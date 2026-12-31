@@ -31,8 +31,9 @@ export function verify(cases, rule, definitions, dependency, sharedDispatch = tr
     [d.file && names.get(d.file.getLineAndCharacterOfPosition(d.start).line+1), d.code, d.messageText]),[])
   const messages = new Linter().verify(text, staticOop({rules:'all',parserOptions:{programs:[program]}}),file)
   assert.deepEqual(messages.filter(m=>m.fatal),[])
-  const found = new Set(messages.filter(m=>m.ruleId === rule).map(m=>names.get(m.line) ?? 'outside '+m.line))
-  if (unique) assert.equal(messages.filter(m=>m.ruleId===rule).length,found.size,rule+' duplicate reports')
+  const diagnostics = messages.filter(m=>m.ruleId === rule)
+  const found = new Set(diagnostics.map(m=>names.get(m.line) ?? 'outside '+m.line))
+  if (unique) assert.equal(diagnostics.length,found.size,rule+' duplicate reports')
   if (sharedDispatch && rule === StaticDispatch.rule) {
     const compiler = []
     const checker = program.getTypeChecker()
@@ -44,7 +45,7 @@ export function verify(cases, rule, definitions, dependency, sharedDispatch = tr
       ts.forEachChild(node,walk)
     }
     walk(source)
-    assert.deepEqual(compiler,messages.filter(m=>m.ruleId===rule).map(m=>[m.line,m.column]))
+    assert.deepEqual(compiler,diagnostics.map(m=>[m.line,m.column]))
   }
   const missing = [...expected].filter(n=>!found.has(n))
   const unexpected = [...found].filter(n=>!expected.has(n))
@@ -52,6 +53,7 @@ export function verify(cases, rule, definitions, dependency, sharedDispatch = tr
   assert.equal(new Set(names.values()).size, cases.length)
   console.log(rule, cases.length, 'cases,', expected.size, 'expected diagnostics,', missing.length, 'missed,', unexpected.length, 'unexpected')
   assert.deepEqual({missing,unexpected},{missing:[],unexpected:[]},rule+' missed '+missing.join(', ')+' unexpected '+unexpected.join(', '))
+  return diagnostics
 }
 
 // Execute only the closed, generated test bodies with deterministic values.

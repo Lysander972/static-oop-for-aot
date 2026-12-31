@@ -151,6 +151,8 @@ export class Update {
 
 任何表达式的推断类型含 `null` 或 `undefined` 且该值被消费时，必须在该表达式处立即收敛。消费者包括赋值右侧、常量或变量绑定、实参、返回值、成员接收者，以及其它把该值继续交给后续运算的位置。合法出口是立刻包进 `Option.fromUndefined` 或 `Option.fromNullable`，类型已被证明不含空值，或调用返回确定类型的失败读取。禁止把可空推断直接绑定、返回、传参，也禁止用 `?.`、`??`、非空断言或与 `undefined` 比较来消化缺项。`Option.fromUndefined(xs[0]?.id)` 不够：`xs[0]` 本身已有消费者，必须先装箱。没有消费者的读取不要求装箱：表达式语句里的读取，以及 `=` 左侧的写入目标。`undefined`/`null` 字面量和 `void` 表达式不在本规则内。`for...of` 不在本规则内。装箱后的 `Option` 用 `isSome`、`match`、`tapSome` 或 `getOr` 消费。报告落在最内层尚未收敛的可空源头。
 
+`Option.fromUndefined` 只处理以 `undefined` 表示的缺值。输入含 `null` 时用 `Option.fromNullable`，包括同时含 `null` 和 `undefined` 的联合。可空判定也检查类型参数及泛型索引访问的约束。
+
 ## 异常和缺值
 
 | 规则 | 接受 | 拒绝 |
@@ -202,4 +204,5 @@ export class Update {
 - `test/aot-operations.test.mjs` 比较 ESLint 和共享编译判定的位置。`test/aot-state.test.mjs` 检查数组长度和写入。`test/aot-matrix.test.mjs` 和 `test/aot-temporal.test.mjs` 检查集合操作、回调时序和引用身份。各组共用 `test/aot-cases.mjs` 的执行对照与断言，固定种子可复现多步序列。
 - `test/aot-dynamic.test.mjs` 生成具名访问、JS 对象枚举与反射、动态键、`Object.fromEntries`、`freeze`/`seal`/`groupBy`、`Object(...)`/`new Object(...)` 以及字典类型组合。固定起始种子为 `0x6d2a91`。`no-reflection` 按生成时标记的操作判定，不要求与 `StaticDispatch` 逐位置对齐。
 - `test/aot-reads.test.mjs` 生成数组下标与 `at`、`find`、`findLast`、`pop`、`shift`，`Map`、`ReadonlyMap`、`WeakMap` 的 `get`，以及可选链、绑定、传参、返回和赋值等可空消费，核对立刻装箱、元组收窄和未收敛读取。固定起始种子为 `0x51c0e7`。
+- 同一测试以 `0x83be29d1` 为种子，覆盖多成员联合的非空、仅 `null`、仅 `undefined` 和两者并存组合，验证直接返回、泛型约束、泛型索引访问和分支中的装箱行为与诊断位置。
 - 独立规则用例可用独立函数等输入隔离某项语义。整个文件是否合规以完整预设的结果为准。语法模式不提供依赖 TypeScript Program 的检查。

@@ -1,5 +1,6 @@
 import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
+import { unionConstituents } from 'ts-api-utils'
 import { Expression } from '../analysis/Expression.js'
 
 export class ReadConvergence {
@@ -26,7 +27,7 @@ export class ReadConvergence {
     if (ts.isBindingElement(node) && ts.isArrayBindingPattern(node.parent)) {
       if (Option.fromUndefined(node.dotDotDotToken).isSome()) return false
       if (Option.fromUndefined(node.initializer).isSome()) return false
-      return ReadConvergence.nullable(checker.getTypeAtLocation(node))
+      return ReadConvergence.absence(checker.getTypeAtLocation(node), checker) !== 0
     }
     if (ts.isOmittedExpression(node) || ts.isSpreadElement(node)) return false
     if (!ts.isExpression(node) || ts.isParenthesizedExpression(node)) return false
@@ -39,11 +40,11 @@ export class ReadConvergence {
   }
 
   private static unconverged(node: ts.Expression, checker: ts.TypeChecker): boolean {
-    if (!ReadConvergence.nullable(checker.getTypeAtLocation(node))) return false
-    return !ReadConvergence.boxed(node, checker)
+    const absence: number = ReadConvergence.absence(checker.getTypeAtLocation(node), checker)
+    return absence !== 0 && !ReadConvergence.boxed(node, checker, absence)
   }
 
-  private static boxed(node: ts.Expression, checker: ts.TypeChecker): boolean {
+  private static boxed(node: ts.Expression, checker: ts.TypeChecker, absence: number): boolean {
     let current: ts.Node = node
     while (ts.isParenthesizedExpression(current.parent)) current = current.parent
     const parent: ts.Node = current.parent
@@ -52,8 +53,11 @@ export class ReadConvergence {
       return false
     if (!ts.isPropertyAccessExpression(parent.expression)) return false
     const name: string = parent.expression.name.text
-    if (name !== 'fromUndefined' && name !== 'fromNullable') return false
-    return Expression.boxedName(parent, checker).isSome()
+    return (
+      (name === 'fromNullable' ||
+        (name === 'fromUndefined' && (absence & ts.TypeFlags.Null) === 0)) &&
+      Expression.boxedName(parent, checker).isSome()
+    )
   }
 
   private static passthrough(node: ts.Expression, checker: ts.TypeChecker): boolean {
@@ -80,7 +84,7 @@ export class ReadConvergence {
     if (ReadConvergence.literalAbsence(node)) return false
     if (ts.isParenthesizedExpression(node))
       return ReadConvergence.nullableOrigin(node.expression, checker)
-    return ReadConvergence.nullable(checker.getTypeAtLocation(node))
+    return ReadConvergence.absence(checker.getTypeAtLocation(node), checker) !== 0
   }
 
   private static nestedLoose(node: ts.Expression, checker: ts.TypeChecker): boolean {
@@ -174,10 +178,13 @@ export class ReadConvergence {
     return ts.isVoidExpression(node)
   }
 
-  private static nullable(type: ts.Type): boolean {
-    return (type.isUnion() ? type.types : [type]).some(
-      (part: ts.Type): boolean =>
-        (part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0,
-    )
+  private static absence(type: ts.Type, checker: ts.TypeChecker): number {
+    let absence: number = 0
+    for (const part of unionConstituents(type)) {
+      const bound: ts.Type = Option.fromUndefined(checker.getBaseConstraintOfType(part)).getOr(part)
+      for (const member of unionConstituents(bound))
+        absence |= member.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)
+    }
+    return absence
   }
 }
