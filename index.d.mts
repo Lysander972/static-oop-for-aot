@@ -56,7 +56,6 @@ export type RuleId =
   | '@typescript-eslint/explicit-member-accessibility'
   | '@typescript-eslint/explicit-function-return-type'
   | '@typescript-eslint/typedef'
-  | '@typescript-eslint/no-extraneous-class'
   | '@typescript-eslint/no-invalid-void-type'
   | '@typescript-eslint/strict-boolean-expressions'
   | '@typescript-eslint/no-unnecessary-condition'

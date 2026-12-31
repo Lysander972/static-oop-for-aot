@@ -94,7 +94,6 @@ export class StaticOop {
         },
       ],
     ],
-    ['@typescript-eslint/no-extraneous-class', ['error', { allowStaticOnly: true }]],
     ['@typescript-eslint/no-invalid-void-type', ['error', { allowAsThisParameter: true }]],
     ['@typescript-eslint/no-non-null-assertion', 'error'],
   ])
