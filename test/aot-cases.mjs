@@ -74,9 +74,14 @@ export function generated(name,body,typed) {
 }
 
 export const temporalTypes = [
-  "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+  "import {CheckedException} from 'static-oop-for-aot'",
   'class Failure extends CheckedException {private readonly id=1}',
-  'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+  'class Work {',
+  'private constructor(){}',
+  '/** @throws {Failure} */',
+  'public static fail():void{throw new Failure()}',
+  'public static ok():void{}',
+  '}',
 ]
 export function temporal(cases,name,body) {
   const typed=body.replace('new Map()','new Map<string,()=>void>()')

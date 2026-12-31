@@ -1,4 +1,4 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
 
 export class Expression {
@@ -148,15 +148,6 @@ export class Expression {
 
   public static valueDeclaration(symbol: ts.Symbol): Option<ts.Declaration> {
     return Option.fromUndefined(symbol.valueDeclaration)
-  }
-
-  public static throwsLocal(local: ts.Identifier, checker: ts.TypeChecker): Option<ts.Node> {
-    return Expression.symbol(local, checker).flatMap(
-      (symbol: ts.Symbol): Option<ts.Declaration> =>
-        Expression.declarations(symbol).flatMap(
-          (items: readonly ts.Declaration[]): Option<ts.Declaration> => Expression.item(items, 0),
-        ),
-    )
   }
 
   public static declarations(symbol: ts.Symbol): Option<readonly ts.Declaration[]> {

@@ -1,4 +1,4 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
 import { Expression } from '../analysis/Expression.js'
 

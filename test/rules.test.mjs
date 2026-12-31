@@ -1,4 +1,4 @@
-import plugin, { staticOop, StaticDispatch } from 'static-oop-for-aot'
+import plugin, { staticOop, StaticDispatch, CheckedExceptionRules } from 'static-oop-for-aot'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve } from 'node:path'
@@ -237,7 +237,7 @@ test('one flat config reports type, catch, throws, index and Option violations',
   assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d => d.messageText), [])
   assert.deepEqual(messages.filter(d => d.fatal), [])
   assert.deepEqual(select('checked-exceptions').map(d => d.message), [
-    '缺少覆盖 DetailError 的 @throws 装饰器声明。',
+    '缺少覆盖 DetailError 的 @throws 声明。',
     '异常分支必须按具体派生类型到父类型排列。',
   ])
   assert.deepEqual(select('no-reflection'), [])
@@ -272,15 +272,12 @@ test('plugin metadata identifies the published rules', () => {
   assert.deepEqual(registration.plugins['static-oop'].meta, expected)
 })
 
-test('only the package method decorator is exempt, including renamed imports', (t) => {
+test('decorators are rejected, including former throws forms', () => {
   const source = [
-    "import { throws as raises } from '@lilysandros/checked-exceptions'",
-    "import * as checked from '@lilysandros/checked-exceptions'",
-    "import { throws } from 'unrelated'",
     'class Service {',
     '  @raises(Failure) first() {}',
     '  @checked.throws(Failure) second() {}',
-    '  @throws(Failure) third() {}',
+    '  /** @throws {Failure} */ third() {}',
     '  @other() fourth() {}',
     '}',
     '@raises(Failure) class Invalid {}',
@@ -290,20 +287,9 @@ test('only the package method decorator is exempt, including renamed imports', (
   ].join('\n')
   const diagnostics = lint(source)
   assert.deepEqual(diagnostics.filter(item => item.fatal), [])
-  assert.deepEqual(select('no-reflection', diagnostics).map(d => d.line), [7, 8, 10, 12, 13])
-  const host = ts.createCompilerHost(program.getCompilerOptions())
-  const load = host.getSourceFile
-  host.getSourceFile = (path, ...args) => resolve(path) === fileName
-    ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
-  const project = ts.createProgram([fileName], program.getCompilerOptions(), host)
-  const types=t.mock.method(project.getTypeChecker(),'getTypeAtLocation')
-  const config = staticOop({typed: false, parserOptions: {programs: [project]}})
-  const withProgram = linter.verify(source, config, fileName)
-  assert.deepEqual(select('no-reflection', withProgram).map(d => d.line), [7, 8, 10, 12, 13])
-  assert.deepEqual(types.mock.calls.filter(({arguments:[node]})=>
-    ts.isCallExpression(node.parent) && ts.isDecorator(node.parent.parent)),[])
-  const nested=lint("import {throws} from '@lilysandros/checked-exceptions'\nclass C { @throws(Reflect.get(errors, key)) run() {} }")
-  assert.deepEqual(select('no-reflection',nested).map(d=>d.line),[2])
+  assert.deepEqual(select('no-reflection', diagnostics).map(d => d.line), [2, 3, 5, 7, 8, 9, 10])
+  const nested=lint('class C { @throws(Failure) run() {} }')
+  assert.deepEqual(select('no-reflection',nested).map(d=>d.line),[1])
 })
 
 function compileChecked(source, file = fileName) {
@@ -317,7 +303,7 @@ function compileChecked(source, file = fileName) {
 
 test('nullable declarations require a path that can actually supply a missing value', () => {
   const source = [
-    "import { Option as O } from '@bloodyowl/boxed'",
+    "import { Option as O } from 'static-oop-for-aot'",
     'function check(flag: boolean, input: string | null, data: O<string>) {',
     '  let both: string | null',
     '  if (flag) both = "a"; else both = "b"',
@@ -362,7 +348,7 @@ test('nullable declarations require a path that can actually supply a missing va
 
 test('construction paths, generic inputs and bulk writes preserve possible absence', () => {
   const source = [
-    "import { Option } from '@bloodyowl/boxed'",
+    "import { Option } from 'static-oop-for-aot'",
     'class Fields {',
     '  ready?: number',
     '  partial?: number',
@@ -391,18 +377,18 @@ test('construction paths, generic inputs and bulk writes preserve possible absen
   assert.deepEqual(select('no-redundant-option', result).map(d => d.line), [16])
 })
 
-test('the installed throws decorator accepts method implementations only', () => {
-  const allowed = ['run() {}', 'static run() {}', 'private run() {}', 'protected run() {}',
-    '#run() {}', 'static #run() {}', 'async run() {}', '*run() {}', 'static async *run() {}']
-  const rejected = ['get value() { return 1 }', 'set value(n: number) {}', 'accessor value = 1',
-    'static value = () => 1', 'constructor() {}', 'abstract run(): void', 'run(): void; run() {}', 'static {}']
+test('official JSDoc throws applies to every declarable member', () => {
+  const members = ['run() {}', 'static run() {}', 'private run() {}', 'protected run() {}',
+    '#run() {}', 'static #run() {}', 'async run() {}', '*run() {}', 'static async *run() {}',
+    'get value() { return 1 }', 'set value(n: number) {}', 'constructor() {}',
+    'abstract run(): void']
   const source = [
-    "import { CheckedException as E, throws } from '@lilysandros/checked-exceptions'",
-    ...[...allowed, ...rejected].map((member, i) => 'abstract class A' + i + ' { @throws(E) ' + member + ' }'),
+    "import { CheckedException as E } from 'static-oop-for-aot'",
+    ...members.map((member, i) => 'abstract class A' + i + ' { /** @throws {E} */ ' + member + ' }'),
   ].join('\n')
-  const diagnostics = ts.getPreEmitDiagnostics(compileChecked(source))
-  assert.deepEqual(diagnostics.map(d => d.file.getLineAndCharacterOfPosition(d.start).line - 1),
-    rejected.map((_, i) => i + allowed.length))
+  assert.deepEqual(ts.getPreEmitDiagnostics(compileChecked(source)).map(d => d.messageText), [])
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [compileChecked(source)]}}), fileName)
+  assert.deepEqual(result.filter(d => d.ruleId === 'jsdoc/require-throws-type' || d.ruleId === 'jsdoc/no-undefined-types'), [])
 })
 
 function checkPropagation(source, expected, file = fileName) {
@@ -412,40 +398,39 @@ function checkPropagation(source, expected, file = fileName) {
   assert.deepEqual(result.filter(d => d.fatal), [])
   const lines = source.split('\n')
   assert.deepEqual(select('checked-exceptions', result).map(d => [lines[d.line-1].trim().split('(')[0], d.message]),
-    expected.map(name => [name, '缺少覆盖 Failure 的 @throws 装饰器声明。']))
+    expected.map(name => [name, '缺少覆盖 Failure 的 @throws 声明。']))
   assert.deepEqual(select('no-redundant-throws', result), [])
 }
 
 test('method contracts survive abstraction, overloads and concrete receiver narrowing', () => {
   checkPropagation(`
-    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     function fail(): number { throw new Failure() }
     interface Port { read(): number }
-    abstract class Base { abstract read(): number }
-    class Reader extends Base implements Port {
+    abstract class Base { abstract ping(): number }
+    class Quiet extends Base { ping() { return 1 } }
+    class Reader {
       read(): number
       read(key: string): number
-      @throws(Failure) read(key = '') { return fail() }
-      @throws(Failure) static read() { return fail() }
-      @throws(Failure) static #hidden() { return fail() }
-      @throws(Failure) static visible() { return this.#hidden() }
-      @throws(Failure) async stream() { return fail() }
-      @throws(Failure) *generator() { yield fail() }
+      /** @throws {Failure} */ read(key = '') { return fail() }
+      /** @throws {Failure} */ static read() { return fail() }
+      /** @throws {Failure} */ static #hidden() { return fail() }
+      /** @throws {Failure} */ static visible() { return this.#hidden() }
+      /** @throws {Failure} */ async stream() { return fail() }
+      /** @throws {Failure} */ *generator() { yield fail() }
     }
     class Safe implements Port { read() { return 1 } }
     interface Other { read(): number }
     const safe: Port = new Safe()
-    const reader: Port = new Reader()
-    const obj: Port = { read() { return fail() } }
+    const reader = new Reader()
     interface Factory { new(): Product }
     class Product { constructor() { fail() } }
     const factory: Factory = Product
     class Caller {
       throughInterface(x: Port) { x.read() }
-      throughAbstract(x: Base) { x.read() }
+      throughAbstract(x: Base) { x.ping() }
       direct() { reader.read() }
-      literal() { obj.read() }
       unrelated(x: Other) { x.read() }
       safeInstance() { safe.read() }
       overload() { new Reader().read('file') }
@@ -454,16 +439,15 @@ test('method contracts survive abstraction, overloads and concrete receiver narr
       async asyncMethod() { await new Reader().stream() }
       generator() { new Reader().generator().next() }
       construct() { new factory() }
-      @throws(Failure) forwarded(x: Port) { x.read() }
-      caught(x: Base) { try { x.read() } catch(e) { if (e instanceof Failure) return; else { throw e } } }
+      caught() { try { reader.read() } catch(e) { if (e instanceof Failure) return; else { throw e } } }
     }
-  `, ['throughInterface', 'throughAbstract', 'direct', 'literal', 'overload', 'staticMethod',
+  `, ['direct', 'overload', 'staticMethod',
       'staticReference', 'async asyncMethod', 'generator', 'construct'])
 })
 
 test('class definition, construction, access and deferred calls have distinct execution points', () => {
   checkPropagation(`
-    import { CheckedException } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     function fail(): number { throw new Failure() }
     function defaults({x = fail()}: {x?: number}) { return x }
@@ -505,7 +489,7 @@ test('class definition, construction, access and deferred calls have distinct ex
 
 test('TSX executes component bodies without invoking callbacks stored as properties', () => {
   checkPropagation(`
-    import { CheckedException } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     function Fail(): never { throw new Failure() }
     function Save(props: {fn: () => void}) { return null }
@@ -614,10 +598,10 @@ test('reject unchecked dynamic data, reflection aliases and alternate assertions
 
 test('tuple index and array iteration propagate only the callbacks invoked', () => {
   checkPropagation(`
-    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     class Jobs {
-      @throws(Failure) static fail() { throw new Failure() }
+      /** @throws {Failure} */ static fail() { throw new Failure() }
       static safe() {}
     }
     const jobs: readonly [() => void, () => void] = [Jobs.safe, Jobs.fail]
@@ -626,17 +610,17 @@ test('tuple index and array iteration propagate only the callbacks invoked', () 
       safe() { jobs[0]() }
       loop() { for (const job of jobs) job() }
       stored() { for (const job of jobs) return job }
-      @throws(Failure) valid() { jobs[1]() }
+      /** @throws {Failure} */ valid() { jobs[1]() }
     }
   `, ['selected', 'loop'])
 })
 
 test('propagate invoked array elements across forwarding, spreading and array iteration', () => {
   checkPropagation(`
-    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     class Work {
-      @throws(Failure) static fail(): void { throw new Failure() }
+      /** @throws {Failure} */ static fail(): void { throw new Failure() }
       static safe(): void {}
       static runAll(jobs: readonly (() => void)[]) { for (const job of jobs) job() }
       static first(jobs: readonly (() => void)[]) { jobs[0]() }
@@ -653,17 +637,17 @@ test('propagate invoked array elements across forwarding, spreading and array it
       invoke() { list.forEach(fn => fn()) }
       indirect() { Work.loop(list) }
       caught() { try { Work.runAll(list) } catch(e) { if(e instanceof Failure) return; else {throw e} } }
-      @throws(Failure) declared() { Work.loop(list) }
+      /** @throws {Failure} */ declared() { Work.loop(list) }
     }
   `, ['forward','spread','invoke','indirect'])
 })
 
 test('storage, replacement and iteration apply the callback active at the use site', () => {
   checkPropagation(`
-    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     class Jobs {
-      @throws(Failure) static fail():void {throw new Failure()}
+      /** @throws {Failure} */ static fail():void {throw new Failure()}
       static ok():void {}
     }
     class Cases {
@@ -686,20 +670,144 @@ test('storage, replacement and iteration apply the callback active at the use si
   `, ['readKey','later','replace','copy','choose','map','some'])
 })
 
+test('abstract methods and interface implementations keep exception contracts continuous', () => {
+  const source = `
+    import { CheckedException } from 'static-oop-for-aot'
+    class Failure extends CheckedException {}
+    interface Port { read(): number }
+    abstract class Base { abstract read(): number }
+    class WidenedPort implements Port {
+      /** @throws {Failure} */ read(): number { throw new Failure() }
+    }
+    class WidenedAbstract extends Base {
+      /** @throws {Failure} */ read(): number { throw new Failure() }
+    }
+    class Narrowed extends Base {
+      read(): number { return 1 }
+    }
+    class Literal {
+      port(): Port { return { read(): number { throw new Failure() } } }
+    }
+    class Caller {
+      throughAbstract(x: Base): number { return x.read() }
+      throughInterface(x: Port): number { return x.read() }
+    }
+  `
+  const typed = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.code), [])
+  const result = linter.verify(source, staticOop({parserOptions:{programs:[typed]}}), fileName)
+  assert.deepEqual(select('checked-exceptions', result).map(d => d.message), [
+    '重写方法 read 不能新增基类或接口未声明的受检异常 Failure。',
+    '重写方法 read 不能新增基类或接口未声明的受检异常 Failure。',
+    '重写方法 read 不能新增基类或接口未声明的受检异常 Failure。',
+  ])
+  assert.deepEqual(select('no-redundant-throws', result), [])
+})
+
+test('JSDoc throws on interfaces and abstract methods publish a continuous contract', () => {
+  const source = `
+    import { CheckedException } from 'static-oop-for-aot'
+    class Failure extends CheckedException {}
+    class Detail extends Failure {}
+    interface Port {
+      /** @throws {Failure} */
+      read(): number
+    }
+    abstract class Base {
+      /** @throws {Failure} */
+      abstract read(): number
+    }
+    class FilePort implements Port {
+      /** @throws {Failure} */ read(): number { throw new Failure() }
+    }
+    class NarrowPort implements Port {
+      /** @throws {Detail} */ read(): number { throw new Detail() }
+    }
+    class WidePort implements Port {
+      /** @throws {Failure} */ read(): number { throw new Failure() }
+    }
+    class QuietPort implements Port {
+      read(): number { return 1 }
+    }
+    class Child extends Base {
+      /** @throws {Detail} */ read(): number { throw new Detail() }
+    }
+    class Caller {
+      /** @throws {Failure} */ throughInterface(x: Port): number { return x.read() }
+      /** @throws {Failure} */ throughAbstract(x: Base): number { return x.read() }
+      missed(x: Port): number { return x.read() }
+    }
+  `
+  const typed = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.code), [])
+  const result = linter.verify(source, staticOop({parserOptions:{programs:[typed]}}), fileName)
+  const lines = source.split('\n')
+  assert.deepEqual(select('checked-exceptions', result).map(d => [lines[d.line-1].trim(), d.message]), [
+    ['missed(x: Port): number { return x.read() }', '缺少覆盖 Failure 的 @throws 声明。'],
+  ])
+  assert.deepEqual(select('no-redundant-throws', result), [])
+})
+
+test('JSDoc throws rejects import types and unused imports stay used', () => {
+  const banned = `
+    import { CheckedException } from 'static-oop-for-aot'
+    interface Port {
+      /** @throws {import('static-oop-for-aot').CheckedException} */
+      read(): number
+    }
+    export class Keep {
+      value(): typeof CheckedException { return CheckedException }
+    }
+  `
+  const typedBanned = compileChecked(banned)
+  const bannedResult = linter.verify(banned, staticOop({parserOptions:{programs:[typedBanned]}}), fileName)
+  assert.equal(select('checked-exceptions', bannedResult).some(d => d.message.includes('已导入或声明')), true)
+  assert.equal(select('closed-world', bannedResult).length > 0, true)
+
+  const source = `
+    import { CheckedException } from 'static-oop-for-aot'
+    interface Port {
+      /** @throws {CheckedException} */
+      read(): number
+    }
+    export class Caller {
+      missed(x: Port): number { return x.read() }
+    }
+  `
+  const options = {...program.getCompilerOptions(), noUnusedLocals: true, verbatimModuleSyntax: true}
+  const host = ts.createCompilerHost(options)
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => resolve(path) === fileName
+    ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
+  const typed = ts.createProgram([fileName], options, host)
+  const unused = ts.getPreEmitDiagnostics(typed).filter(d => d.code === 6133 || d.code === 6196 || d.code === 6192)
+  assert.equal(unused.some(d => ts.flattenDiagnosticMessageText(d.messageText, ' ').includes('CheckedException')), true)
+  assert.equal(unused.filter(d => !CheckedExceptionRules.unused(d)).some(d => ts.flattenDiagnosticMessageText(d.messageText, ' ').includes('CheckedException')), false)
+  const result = linter.verify(source, staticOop({parserOptions:{programs:[typed]}, rules: {
+    '@typescript-eslint/no-unused-vars': true,
+  }}), fileName)
+  assert.deepEqual(result.filter(d => d.ruleId === '@typescript-eslint/no-unused-vars' && d.message.includes('CheckedException')), [])
+  assert.deepEqual(result.filter(d => d.ruleId === 'jsdoc/no-undefined-types'), [])
+  const missing = linter.verify('/** @throws {Missing} */ class C { read() {} }', staticOop({typed:false}), 'sample.ts')
+  assert.equal(missing.some(d => d.ruleId === 'jsdoc/no-undefined-types'), true)
+  const untyped = linter.verify('/** @throws */ class C { read() {} }', staticOop({typed:false}), 'sample.ts')
+  assert.equal(untyped.some(d => d.ruleId === 'jsdoc/require-throws-type'), true)
+})
+
 test('concrete base methods restrict instance and static override exceptions', () => {
   const source = `
-    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     class Detail extends Failure {}
     class Base {
       read() {}
-      @throws(Detail) static write() { throw new Detail() }
-      @throws(Failure) allow() { throw new Failure() }
+      /** @throws {Detail} */ static write() { throw new Detail() }
+      /** @throws {Failure} */ allow() { throw new Failure() }
     }
     class Child extends Base {
-      @throws(Failure) override read() { throw new Failure() }
-      @throws(Failure) static override write() { throw new Failure() }
-      @throws(Detail) override allow() { throw new Detail() }
+      /** @throws {Failure} */ override read() { throw new Failure() }
+      /** @throws {Failure} */ static override write() { throw new Failure() }
+      /** @throws {Detail} */ override allow() { throw new Detail() }
     }
   `
   const typed = compileChecked(source)
@@ -711,7 +819,7 @@ test('concrete base methods restrict instance and static override exceptions', (
 
 test('assigned and destructured callbacks retain the target at invocation', () => {
   checkPropagation(`
-    import { CheckedException } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     function fail(): void { throw new Failure() }
     class Stored {
@@ -736,7 +844,7 @@ test('assigned and destructured callbacks retain the target at invocation', () =
 
 test('getter reads, callback properties and call signatures preserve effects through bindings', () => {
   checkPropagation(`
-    import { CheckedException } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     class Failure extends CheckedException {}
     function fail(): never { throw new Failure() }
     interface Callback { (): void }
@@ -758,7 +866,7 @@ test('getter reads, callback properties and call signatures preserve effects thr
 
 test('inferred exceptions follow execution across files and stop at catches and method contracts', () => {
   const provider = `
-    import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+    import { CheckedException } from 'static-oop-for-aot'
     export class Failure extends CheckedException {}
     export class WriteFailure extends CheckedException {}
     export function read(): number { throw new Failure() }
@@ -774,7 +882,7 @@ test('inferred exceptions follow execution across files and stop at catches and 
     export class Task {
       get value() { return read() }
       set value(v: number) { throw new WriteFailure() }
-      @throws(Failure) static execute() { read() }
+      /** @throws {Failure} */ static execute() { read() }
       static run(fn: () => void) { fn() }
     }
     export class Init { x = read() }
@@ -786,7 +894,6 @@ test('inferred exceptions follow execution across files and stop at catches and 
     }
   `
   const consumer = `
-    import { throws } from '@lilysandros/checked-exceptions'
     import { Failure, read, load as alias, forward, consume, defer, recursive, defaults, Task, Init, Derived, Scheduled } from './sample.js'
     const task = new Task()
     const delayed = defer(alias)
@@ -816,8 +923,8 @@ test('inferred exceptions follow execution across files and stop at catches and 
       setter() { task.value = 3 }
       omitted() { defaults() }
       supplied() { defaults(42) }
-      @throws(Failure) declared() { forward(alias) }
-      @throws(Failure) redundant() { consume(alias) }
+      /** @throws {Failure} */ declared() { forward(alias) }
+      /** @throws {Failure} */ redundant() { consume(alias) }
     }
     alias()
   `
@@ -837,28 +944,28 @@ test('inferred exceptions follow execution across files and stop at catches and 
   assert.deepEqual(result.filter(d => d.fatal), [])
   assert.deepEqual(select('checked-exceptions', result).map(d => [lines[d.line-1].trim().split('(')[0], d.message]), [
     ...['arrow', 'iife', 'direct', 'forwarded', 'method', 'external', 'later', 'stored', 'immediate', 'rethrow', 'recurse', 'field', 'base', 'getter']
-      .map(name => [name, '缺少覆盖 Failure 的 @throws 装饰器声明。']),
-    ['setter', '缺少覆盖 WriteFailure 的 @throws 装饰器声明。'],
-    ['omitted', '缺少覆盖 Failure 的 @throws 装饰器声明。'],
+      .map(name => [name, '缺少覆盖 Failure 的 @throws 声明。']),
+    ['setter', '缺少覆盖 WriteFailure 的 @throws 声明。'],
+    ['omitted', '缺少覆盖 Failure 的 @throws 声明。'],
     ['alias', '顶层必须捕获受检异常 Failure。'],
   ])
   assert.deepEqual(select('no-redundant-throws', result).map(d => lines[d.line-1].trim()),
-    ['@throws(Failure) redundant() { consume(alias) }'])
+    ['/** @throws {Failure} */ redundant() { consume(alias) }'])
   const definitions = linter.verify(provider, config, fileName)
   assert.deepEqual(select('checked-exceptions', definitions), [])
   assert.deepEqual(select('no-redundant-throws', definitions), [])
 })
 
-test('invalid decorator arguments are diagnosed by TypeScript and the checked rule', () => {
+test('invalid JSDoc throws types are diagnosed by the checked rule and jsdoc rules', () => {
   const source = [
-    "import { CheckedException, throws as raises } from '@lilysandros/checked-exceptions'",
+    "import { CheckedException } from 'static-oop-for-aot'",
     'class Failure extends CheckedException {}',
     'class Other extends Error {}',
     'class Service {',
-    '  @raises(Error) first() {}',
-    '  @raises(Other) second() {}',
-    '  @raises() third() {}',
-    '  @raises(Failure) fourth() { throw new Failure() }',
+    '  /** @throws {Error} */ first() {}',
+    '  /** @throws {Other} */ second() {}',
+    '  /** @throws */ third() {}',
+    '  /** @throws {Failure} */ fourth() { throw new Failure() }',
     '  fifth() { this.fourth() }',
     '}',
   ].join('\n')
@@ -867,9 +974,9 @@ test('invalid decorator arguments are diagnosed by TypeScript and the checked ru
   host.getSourceFile = (path, ...args) => resolve(path) === fileName
     ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
   const typed = ts.createProgram([fileName], program.getCompilerOptions(), host)
-  assert.deepEqual(typed.getSemanticDiagnostics(typed.getSourceFile(fileName)).map(d => d.code), [2345, 2345, 2555])
   const result = linter.verify(source, staticOop({parserOptions: {programs: [typed]}}), fileName)
   assert.deepEqual(select('checked-exceptions', result).map(d => d.line), [5, 6, 7, 9])
+  assert.equal(result.some(d => d.ruleId === 'jsdoc/require-throws-type' && d.line === 7), true)
   assert.deepEqual(select('no-redundant-throws', result), [])
   assert.deepEqual(select('no-reflection', result), [])
 })
@@ -1032,7 +1139,7 @@ test('cross-file analysis resolves clearing writes and overloaded method decorat
   const config = staticOop({parserOptions: {programs: [shared]}})
   const caller = linter.verify(shared.getSourceFile(writer).text, config, writer)
   assert.deepEqual(select('checked-exceptions', caller).map(d => d.message), [
-    '缺少覆盖 DetailError 的 @throws 装饰器声明。',
+    '缺少覆盖 DetailError 的 @throws 声明。',
   ])
   const result = linter.verify(file.text, config, fileName)
   assert.deepEqual(select('no-redundant-nullable',result), [])

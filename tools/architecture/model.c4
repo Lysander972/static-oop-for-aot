@@ -32,16 +32,20 @@ model {
 
   project.api -> project.eslint '生成检查配置'
   project.api -> project.analysis '导出静态分派'
+  project.api -> project.runtime '导出异常基类和装箱转发'
   project.eslint -> project.rules '执行语义规则'
   project.eslint -> project.analysis '提取类型和注释'
+  project.eslint -> project.runtime '使用装箱转发'
   project.rules -> project.analysis '使用静态分派与表达式分析'
+  project.rules -> project.runtime '使用装箱转发'
+  project.analysis -> project.runtime '使用装箱转发'
 }
 
 views {
   view index {
     #onboarding
     title '源码分层和依赖方向'
-    include project, project.api, project.rules, project.analysis, project.eslint
+    include project, project.api, project.rules, project.analysis, project.eslint, project.runtime
     autoLayout LeftRight
   }
 }

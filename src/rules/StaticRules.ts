@@ -1,7 +1,7 @@
 import { Expression } from '../analysis/Expression.js'
 import type { ReviewRange } from '../analysis/JsDocExempt.js'
 import ts from 'typescript'
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 
 interface StyleFinding {
   readonly identity: string
@@ -31,7 +31,7 @@ export class StaticRules {
       case StyleRule.Unknown:
         return 'unknown 只允许用于 catch 或已说明理由的外部输入边界。'
       case StyleRule.Runtime:
-        return '禁止动态基类、除 @throws 外的装饰器、原型反射、自定义 instanceof、运行时替换方法、将方法转为可写字段、计算键和属性存在性探测。使用方法签名或 readonly 字段。'
+        return '禁止动态基类、装饰器、原型反射、自定义 instanceof、运行时替换方法、将方法转为可写字段、计算键和属性存在性探测。使用方法签名或 readonly 字段。'
     }
   }
 

@@ -1,7 +1,7 @@
 import { TypeInformation } from '../analysis/TypeInformation.js'
 import ts from 'typescript'
 import { relative, resolve } from 'node:path'
-import type { Rule, Linter, Scope, SourceCode } from 'eslint'
+import type { Rule, Linter, SourceCode } from 'eslint'
 import { AccessRules } from '../rules/AccessRules.js'
 import { ReadConvergence } from '../rules/ReadConvergence.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
@@ -22,7 +22,7 @@ import { ArrowTypeRules } from '../rules/ArrowTypeRules.js'
 import { TypeRules } from '../rules/TypeRules.js'
 import { ClosedWorld, type LibraryAllow } from '../rules/ClosedWorld.js'
 
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 
 export interface PluginOptions {
   readonly files: readonly string[]
@@ -172,28 +172,6 @@ export class StaticOopPlugin {
   private static ranges(file: ts.SourceFile, tag: string = ''): readonly ReviewRange[] {
     return tag.length > 0 ? JsDocExempt.ranges(file, tag) : []
   }
-  private static importBinding(
-    context: Rule.RuleContext,
-    local: ts.Identifier,
-  ): Option<ts.Node> {
-    const maps: Omit<Services, 'program'> = StaticOopPlugin.maps(context)
-    const reference: Rule.Node = maps.tsNodeToESTreeNodeMap.get(local)
-    let scope: Option<Scope.Scope> = Option.Some(context.sourceCode.getScope(reference))
-    while (scope.isSome()) {
-      const variable: Option<Scope.Variable> = Option.fromUndefined(scope.value.set.get(local.text))
-      if (variable.isSome()) {
-        const definition: Option<Scope.Definition> = Option.fromUndefined(variable.value.defs[0])
-        if (definition.isSome() && definition.value.type === 'ImportBinding') {
-          const binding: ts.Node = maps.esTreeNodeToTSNodeMap.get(definition.value.node)
-          if (ts.isImportSpecifier(binding) || ts.isNamespaceImport(binding))
-            return Option.Some(binding)
-        }
-        return Option.None()
-      }
-      scope = Option.fromNullable(scope.value.upper)
-    }
-    return Option.None()
-  }
   public static create(options: Partial<PluginOptions>, metadata: PluginMetadata): Plugin {
     const syntax: SyntaxBundle = StaticOop.syntax(
       Option.fromUndefined(options.topLevelExceptions).getOr(''),
@@ -304,12 +282,7 @@ export class StaticOopPlugin {
                       )
                     : [],
                 isRuntimeReflection: (node: ts.Node): boolean => {
-                  if (file === source && ts.isDecorator(node))
-                    return !TypeInformation.isThrows(
-                      node,
-                      (local: ts.Identifier): Option<ts.Node> =>
-                        StaticOopPlugin.importBinding(context, local),
-                    )
+                  if (file === source && ts.isDecorator(node)) return true
                   return AccessRules.isRuntimeReflection(
                     node,
                     file,

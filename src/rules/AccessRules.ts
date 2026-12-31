@@ -1,6 +1,6 @@
 import type { ReviewRange } from '../analysis/JsDocExempt.js'
 import ts from 'typescript'
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import { Expression } from '../analysis/Expression.js'
 import { StaticDispatch } from '../analysis/StaticDispatch.js'
 import { ArrayLengths } from './ArrayLengths.js'

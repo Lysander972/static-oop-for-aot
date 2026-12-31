@@ -1,4 +1,4 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
 import { Expression } from './Expression.js'
 import { ArrayEdit, type RestBinding } from './ArrayEdit.js'

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {Option} from '@bloodyowl/boxed'
+import {Option} from 'static-oop-for-aot'
 import {verify} from './aot-cases.mjs'
 
 test('generated array reads converge immediately',()=>{
@@ -94,7 +94,7 @@ test('generated array reads converge immediately',()=>{
     cases.push(['dict'+i+kind+(unused?'Idle':boxed?'Box':'Bare'),method,!unused&&!boxed])
   }
   verify(cases,'static-oop/read-convergence',[
-    "import {Option} from '@bloodyowl/boxed'",
+    "import {Option} from 'static-oop-for-aot'",
     'interface Item {readonly id:number}',
     'class Items {private constructor(){} public static read(list:readonly number[],index:number):number{return Option.fromUndefined(list[index]).getOr(0)} public static entry(table:ReadonlyMap<string,number>,key:string):number{return Option.fromUndefined(table.get(key)).getOr(0)} public static take<T>(value:T):number{return 0}}',
   ],undefined,false,false)
@@ -132,7 +132,7 @@ test('fuzzes convergence of union returns and constrained generics',()=>{
     ['firstBranch','',(value,read)=>`{return flag?Option.fromUndefined(${value}):Option.fromNullable(${read})}`,missing=>Option.fromUndefined(missing).isSome()],
     ['secondBranch','',(value,read)=>`{return flag?Option.fromNullable(${read}):Option.fromUndefined(${value})}`,missing=>Option.fromUndefined(missing).isSome()],
   ]
-  const definitions=["import {Option} from '@bloodyowl/boxed'"]
+  const definitions=["import {Option} from 'static-oop-for-aot'"]
   const cases=[]
   const positions=[]
   const add=(name,method,report)=>{

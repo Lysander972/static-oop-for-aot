@@ -1,4 +1,4 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
 import { Expression } from '../analysis/Expression.js'
 
@@ -55,6 +55,7 @@ export class ClosedWorld {
         ClosedWorld.forbiddenLibrary(node, program.value, checker.value, whitelist)
       )
         emit(node.getStart(source))
+      for (const doc of ts.getJSDocCommentsAndTags(node)) ClosedWorld.rejectJsDocImports(doc, emit)
       ts.forEachChild(node, visit)
     }
     visit(source)
@@ -86,6 +87,14 @@ export class ClosedWorld {
     if (ts.isPrefixUnaryExpression(node) && !ClosedWorld.prefixes.has(node.operator)) return true
     if (ts.isTypeOperatorNode(node) && node.operator !== ts.SyntaxKind.ReadonlyKeyword) return true
     return false
+  }
+
+  private static rejectJsDocImports(node: ts.Node, emit: (position: number) => void): void {
+    if (ts.isImportTypeNode(node) || node.kind === ts.SyntaxKind.JSDocImportTag)
+      emit(node.getStart())
+    ts.forEachChild(node, (child: ts.Node): void => {
+      ClosedWorld.rejectJsDocImports(child, emit)
+    })
   }
 
   private static rejectedToken(kind: ts.SyntaxKind): boolean {
@@ -130,6 +139,18 @@ export class ClosedWorld {
     checker: ts.TypeChecker,
     whitelist: ReadonlyMap<string, LibraryAllow>,
   ): boolean {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      Option.fromUndefined(node.moduleSpecifier).mapOr(
+        false,
+        (source: ts.Expression): boolean =>
+          ts.isStringLiteral(source) &&
+          (source.text === '@bloodyowl/boxed' ||
+            source.text === '@lilysandros/checked-exceptions') &&
+          !ClosedWorld.extended(source.text, source.text, whitelist),
+      )
+    )
+      return true
     if (ts.isNewExpression(node))
       return ClosedWorld.forbiddenNew(node, program, checker, whitelist)
     if (ts.isCallExpression(node))
@@ -250,6 +271,9 @@ export class ClosedWorld {
     whitelist: ReadonlyMap<string, LibraryAllow>,
   ): boolean {
     if (symbol.isNone()) return name.length > 0 && name !== 'undefined'
+    const imported: Option<readonly [string, string]> = ClosedWorld.importedExport(symbol.value)
+    if (imported.isSome() && imported.value[0] === 'static-oop-for-aot')
+      return !ClosedWorld.allowedPackage(imported.value[0], imported.value[1], whitelist)
     const target: ts.Symbol =
       (symbol.value.flags & ts.SymbolFlags.Alias) !== 0
         ? checker.getAliasedSymbol(symbol.value)
@@ -260,6 +284,28 @@ export class ClosedWorld {
     return declarations.value.every((declaration: ts.Declaration): boolean =>
       ClosedWorld.forbiddenDeclaration(declaration, program, whitelist, name),
     )
+  }
+
+  private static importedExport(symbol: ts.Symbol): Option<readonly [string, string]> {
+    const declarations: Option<readonly ts.Declaration[]> = Expression.declarations(symbol)
+    if (declarations.isNone()) return Option.None()
+    for (const declaration of declarations.value) {
+      if (!ts.isImportSpecifier(declaration) && !ts.isNamespaceImport(declaration)) continue
+      const importDeclaration: ts.Node = ts.isImportSpecifier(declaration)
+        ? declaration.parent.parent.parent
+        : declaration.parent.parent
+      if (
+        !ts.isImportDeclaration(importDeclaration) ||
+        !ts.isStringLiteral(importDeclaration.moduleSpecifier)
+      )
+        continue
+      const source: ts.StringLiteral = importDeclaration.moduleSpecifier
+      const exported: string = ts.isImportSpecifier(declaration)
+        ? Option.fromUndefined(declaration.propertyName).getOr(declaration.name).text
+        : declaration.name.text
+      return Option.Some([source.text, exported])
+    }
+    return Option.None()
   }
 
   private static forbiddenDeclaration(
@@ -375,9 +421,15 @@ export class ClosedWorld {
 
   private static convention(pack: string, member: string): boolean {
     if (pack === 'typescript') return true
-    if (pack === '@bloodyowl/boxed') return ClosedWorld.optionMembers.has(member)
-    if (pack === '@lilysandros/checked-exceptions')
-      return member === 'CheckedException' || member === 'throws'
+    if (pack === 'static-oop-for-aot')
+      return (
+        member === 'CheckedException' ||
+        member === 'Dict' ||
+        member === 'Result' ||
+        ClosedWorld.optionMembers.has(member)
+      )
+    if (pack === '@bloodyowl/boxed')
+      return member === 'Dict' || member === 'Result' || ClosedWorld.optionMembers.has(member)
     return false
   }
 
@@ -789,6 +841,8 @@ export class ClosedWorld {
     ts.SyntaxKind.TypeKeyword,
     ts.SyntaxKind.ExportKeyword,
     ts.SyntaxKind.ExportDeclaration,
+    ts.SyntaxKind.NamedExports,
+    ts.SyntaxKind.ExportSpecifier,
     ts.SyntaxKind.ExportAssignment,
     ts.SyntaxKind.ClassDeclaration,
     ts.SyntaxKind.ClassKeyword,
@@ -808,7 +862,6 @@ export class ClosedWorld {
     ts.SyntaxKind.SetKeyword,
     ts.SyntaxKind.PropertyDeclaration,
     ts.SyntaxKind.Parameter,
-    ts.SyntaxKind.Decorator,
     ts.SyntaxKind.Block,
     ts.SyntaxKind.IfStatement,
     ts.SyntaxKind.IfKeyword,

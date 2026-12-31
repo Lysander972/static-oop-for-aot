@@ -1,6 +1,5 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
-import { TypeInformation } from './TypeInformation.js'
 import { Expression } from './Expression.js'
 import { MethodWrites } from './MethodWrites.js'
 
@@ -12,7 +11,7 @@ export class StaticDispatch {
   public static readonly pluginNamespace: string = 'static-oop'
   public static readonly rule: string = StaticDispatch.pluginNamespace + '/no-reflection'
   public static readonly message: string =
-    '禁止动态基类、除 @throws 外的装饰器、原型反射、自定义 instanceof、替换方法、丢失接收者和追加实例字段。使用方法签名、显式绑定或声明字段。'
+    '禁止动态基类、装饰器、原型反射、自定义 instanceof、替换方法、丢失接收者和追加实例字段。使用方法签名、显式绑定或声明字段。'
 
   private static readonly prototypeOperations: Set<string> = new Set([
     'create',
@@ -25,11 +24,7 @@ export class StaticDispatch {
   /** @fallback Anonymous types do not identify built-in constructors.
    * @fallback A shorthand binding uses its own name. */
   public static violates(node: ts.Node, checker: () => ts.TypeChecker): boolean {
-    if (ts.isDecorator(node))
-      return !TypeInformation.isThrows(
-        node,
-        (local: ts.Identifier): Option<ts.Node> => Expression.throwsLocal(local, checker()),
-      )
+    if (ts.isDecorator(node)) return true
     if (ts.isClassExpression(node)) return true
     if (
       ts.isCallExpression(node) &&

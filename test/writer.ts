@@ -1,4 +1,4 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from 'static-oop-for-aot'
 import { Reader, type Fields } from './sample.js'
 
 export class Caller {

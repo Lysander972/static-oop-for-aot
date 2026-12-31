@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 
 export interface ReviewRange {
   readonly start: number

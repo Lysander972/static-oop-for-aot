@@ -163,9 +163,13 @@ test('nested calls keep receiver and arguments in evaluation order',()=>{
 test('boolean arguments govern callback execution across re-exports',()=>{
   const cases=[]
   const definitions=[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly kind=1}',
-    'export class Task { @throws(Failure) static fire():void{throw new Failure()} static idle(){} }',
+    'export class Task {',
+    '/** @throws {Failure} */',
+    'static fire():void{throw new Failure()}',
+    'static idle(){}',
+    '}',
     'const execute=(active:boolean, callback:()=>void)=>{if(active)callback()}',
     'export { execute as perform }',
     'export function outer(flag:boolean,task:()=>void){execute(!flag,task)}',

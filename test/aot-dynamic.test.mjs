@@ -86,7 +86,7 @@ test('generated named access and JS object reflection',()=>{
     reflect.push(['mixP'+i+name,probe.slice(0,open).replace('):',',flag:boolean):')+'{'+guarded+'}',reject])
   }
   verify(reflect,'static-oop/no-reflection',[
-    "import {Option} from '@bloodyowl/boxed'",
+    "import {Option} from 'static-oop-for-aot'",
     'interface Item {readonly id:number; readonly name:string}',
     'interface Bag {readonly [field:string]:number}',
     'class Cell {private points:number=0; public set score(n:number){this.points=n} public read():number{return this.points}}',

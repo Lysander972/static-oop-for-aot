@@ -1,6 +1,4 @@
-import { Option as O } from '@bloodyowl/boxed'
-
-import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+import { CheckedException, Option as O } from 'static-oop-for-aot'
 export class DomainError extends CheckedException {
   private readonly domain = true
 }
@@ -14,17 +12,17 @@ class DetailError extends ReadError {
 export class Reader {
   load(): void
   load(key: string): void
-  @throws(DetailError)
+  /** @throws {DetailError} */
   load(key = ''): void {
     throw new DetailError()
   }
 
-  @throws(ReadError)
+  /** @throws {ReadError} */
   forward(): void {
     this.load()
   }
 
-  @throws(ReadError)
+  /** @throws {ReadError} */
   handled(): void {
     try {
       this.forward()
@@ -39,7 +37,6 @@ export class Reader {
     }
   }
 
-  /** @throws {DetailError} */
   missing(): void {
     this.load()
   }
@@ -58,12 +55,18 @@ export class Reader {
     }
   }
 
-  @throws(DetailError, DetailError)
+  /**
+   * @throws {DetailError}
+   * @throws {DetailError}
+   */
   duplicate(): void {
     this.load()
   }
 
-  @throws(DetailError, ReadError)
+  /**
+   * @throws {DetailError}
+   * @throws {ReadError}
+   */
   covered(): void {
     this.load('input')
   }

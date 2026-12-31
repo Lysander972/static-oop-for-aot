@@ -1,4 +1,4 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import type { Linter } from 'eslint'
 export interface RestrictedSelector {
   readonly selector: string
@@ -66,6 +66,8 @@ export class StaticOop {
     ['no-var', 'error'],
     ['no-param-reassign', ['error', { props: true }]],
     ['@typescript-eslint/no-unused-vars', 'off'],
+    ['jsdoc/no-undefined-types', 'error'],
+    ['jsdoc/require-throws-type', 'error'],
     ['no-unsafe-finally', 'error'],
     ['no-implicit-coercion', ['error', { boolean: false }]],
     [
@@ -165,7 +167,7 @@ export class StaticOop {
     ]
     const exportedDeclarations: RestrictedSelector = {
       selector:
-        'ExportNamedDeclaration:not([declaration.type="ClassDeclaration"]):not([declaration.type="TSInterfaceDeclaration"]):not([declaration.type="TSEnumDeclaration"]):not([declaration.type="TSTypeAliasDeclaration"])' +
+        'ExportNamedDeclaration:not([source]):not([declaration.type="ClassDeclaration"]):not([declaration.type="TSInterfaceDeclaration"]):not([declaration.type="TSEnumDeclaration"]):not([declaration.type="TSTypeAliasDeclaration"])' +
         exportExceptions,
       message: '直接导出 class、interface、enum 或 type 别名。',
     }

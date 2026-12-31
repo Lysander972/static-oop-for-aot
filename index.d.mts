@@ -3,6 +3,9 @@ import type { Plugin, PluginOptions, PluginRules } from './dist/eslint/StaticOop
 
 export { StaticDispatch } from './dist/analysis/StaticDispatch.js'
 export { DispatchPlan } from './dist/analysis/DispatchPlan.js'
+export { CheckedExceptionRules } from './dist/rules/CheckedExceptionRules.js'
+export { CheckedException } from './dist/runtime/CheckedException.js'
+export { Dict, Option, Result } from './dist/runtime/Boxed.js'
 export declare const pluginNamespace: 'static-oop'
 export type RuleId =
   | `static-oop/${keyof PluginRules}`
@@ -36,6 +39,8 @@ export type RuleId =
   | 'no-param-reassign'
   | '@typescript-eslint/prefer-readonly'
   | '@typescript-eslint/no-unused-vars'
+  | 'jsdoc/no-undefined-types'
+  | 'jsdoc/require-throws-type'
   | 'no-unsafe-finally'
   | 'no-implicit-coercion'
   | '@typescript-eslint/require-array-sort-compare'

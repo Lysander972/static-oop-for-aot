@@ -44,9 +44,14 @@ test('generated operation pairs preserve callback positions and array bounds', (
   const errors=[]
   for (const check of [
     ()=>verify(callbackCases,'static-oop/checked-exceptions',[
-      "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+      "import {CheckedException} from 'static-oop-for-aot'",
       'class Failure extends CheckedException {private readonly id=1}',
-      'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+      'class Work {',
+      'private constructor(){}',
+      '/** @throws {Failure} */',
+      'public static fail():void{throw new Failure()}',
+      'public static ok():void{}',
+      '}',
     ]),
     ()=>verify(layoutCases,'static-oop/list-subscript',[]),
   ]) {

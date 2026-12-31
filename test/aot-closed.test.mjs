@@ -74,7 +74,7 @@ test('closed world rejects unlisted syntax kinds', () => {
   assert.equal(verify(args).length > 0, true)
   assert.equal(verify(wrap('const xs:number[]=[];return xs[0] ?? 0')).length > 0, true)
   const dynamic = [
-    "import {Option} from '@bloodyowl/boxed'",
+    "import {Option} from 'static-oop-for-aot'",
     'export class Sample {private constructor(){} public static async run():Promise<unknown>{return import(\'@bloodyowl/boxed\')}}',
   ].join('\n')
   assert.equal(verify(dynamic).length > 0, true)
@@ -96,14 +96,14 @@ test('closed world accepts bitwise operators and type-only imports', () => {
   assert.equal(verify(wrap('return (1 & 3) | (4 ^ 1)')).length, 0)
   assert.equal(verify(wrap('return ~1 + (8 >> 1) + (1 << 2) + (7 >>> 1)')).length, 0)
   const typed = [
-    "import type {Option} from '@bloodyowl/boxed'",
+    "import type {Option} from 'static-oop-for-aot'",
     'export class Sample {private constructor(){}',
     'public static run(value:Option<number>):Option<number>{return value}',
     '}',
   ].join('\n')
   assert.equal(verify(typed).length, 0)
   const named = [
-    "import {type Option} from '@bloodyowl/boxed'",
+    "import {type Option} from 'static-oop-for-aot'",
     'export class Sample {private constructor(){}',
     'public static run(value:Option<number>):Option<number>{return value}',
     '}',
@@ -119,12 +119,28 @@ test('boolean operands reject truthiness checks used as null tests', () => {
   assert.equal(lint('export class Sample {private constructor(){} public static run(flag:boolean):boolean{let next:boolean=flag;next||=true;return next}}').length, 0)
 })
 
+test('module re-exports are accepted and local export lists stay rejected', () => {
+  const allowed = [
+    "export {Option} from 'static-oop-for-aot'",
+    'export class Sample {private constructor(){}}',
+  ].join('\n')
+  assert.equal(verify(allowed).length, 0)
+  assert.equal(diagnose(allowed, 'static-oop/named-exports').length, 0)
+  const boxed = "export {Option} from '@bloodyowl/boxed'\nexport class Sample {private constructor(){}}"
+  assert.equal(verify(boxed).length > 0, true)
+  const local = 'class Sample {private constructor(){}}\nexport {Sample}'
+  assert.equal(diagnose(local, 'static-oop/named-exports').length > 0, true)
+})
+
 test('closed world accepts project symbols and convention libraries', () => {
   const source = [
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
-    "import {Option} from '@bloodyowl/boxed'",
+    "import {CheckedException,Option} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly kind:number=1}',
-    'class Jobs {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()}}',
+    'class Jobs {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    '}',
     'export class Sample {private constructor(){}',
     'public static run():number{const a:number[]=[1];return Option.fromUndefined(a[0]).getOr(0)}',
     '}',

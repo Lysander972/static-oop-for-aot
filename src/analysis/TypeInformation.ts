@@ -1,9 +1,9 @@
-import { Option } from '@bloodyowl/boxed'
+import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
 
 export class TypeInformation {
   private constructor() {}
-  private static readonly definitions: string = '@lilysandros/checked-exceptions'
+  private static readonly definitions: string = 'static-oop-for-aot'
 
   public static isNonNull(type: ts.Type, checker: ts.TypeChecker): boolean {
     return (
@@ -50,38 +50,6 @@ export class TypeInformation {
       }
     }
     return Option.None()
-  }
-
-  /** @fallback An unaliased import uses its exported name. */
-  public static isThrows(
-    node: ts.Decorator,
-    bindingOf: (identifier: ts.Identifier) => Option<ts.Node>,
-  ): boolean {
-    if (!ts.isMethodDeclaration(node.parent) || !ts.isCallExpression(node.expression)) return false
-    const callee: ts.LeftHandSideExpression = node.expression.expression
-    const named: boolean = ts.isIdentifier(callee)
-    if (!named && (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'throws'))
-      return false
-    const local: ts.Expression = ts.isPropertyAccessExpression(callee) ? callee.expression : callee
-    if (!ts.isIdentifier(local)) return false
-    const binding: Option<ts.Node> = bindingOf(local)
-    if (binding.isNone()) return false
-    let clause: ts.ImportClause
-    if (
-      named &&
-      ts.isImportSpecifier(binding.value) &&
-      Option.fromUndefined(binding.value.propertyName).getOr(binding.value.name).text === 'throws' &&
-      !binding.value.isTypeOnly
-    )
-      clause = binding.value.parent.parent
-    else if (!named && ts.isNamespaceImport(binding.value)) clause = binding.value.parent
-    else return false
-    const source: ts.Expression = clause.parent.moduleSpecifier
-    return (
-      !clause.isTypeOnly &&
-      ts.isStringLiteral(source) &&
-      source.text === TypeInformation.definitions
-    )
   }
 
   public static isolatedChecker(file: ts.SourceFile): ts.TypeChecker {

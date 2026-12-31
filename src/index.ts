@@ -2,11 +2,12 @@ import type { Linter } from 'eslint'
 import tseslint from 'typescript-eslint'
 import unicorn from 'eslint-plugin-unicorn'
 import eslintComments from '@eslint-community/eslint-plugin-eslint-comments'
+import jsdoc from 'eslint-plugin-jsdoc'
 import { StaticOop } from './eslint/StaticOop.js'
 import { StaticOopPlugin, type PluginOptions, type Plugin } from './eslint/StaticOopPlugin.js'
 import { StaticDispatch } from './analysis/StaticDispatch.js'
 
-import { Option } from '@bloodyowl/boxed'
+import { Option } from './runtime/Boxed.js'
 
 class RuleConfigurationError extends TypeError {
   private readonly ids: readonly string[]
@@ -95,6 +96,7 @@ export class Preset {
           'static-oop': { ...current, rules: { ...current.rules } },
           unicorn,
           'eslint-comments': eslintComments,
+          jsdoc,
         },
       },
       {
@@ -106,6 +108,7 @@ export class Preset {
           parserOptions: { jsDocParsingMode: 'all', ...parserOptions },
         },
         plugins: { '@typescript-eslint': tseslint.plugin },
+        settings: { jsdoc: { mode: 'typescript' } },
         rules: select(
           new Map<string, Linter.RuleEntry>([
             ...StaticOop.rules,

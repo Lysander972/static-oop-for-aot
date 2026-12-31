@@ -86,16 +86,10 @@ and the unmatched path. Expanding the length with arithmetic also creates holes.
 
 ## Checked exceptions
 
-Install the same `@lilysandros/checked-exceptions` release as an application dependency.
-
-```sh
-npm install @lilysandros/checked-exceptions
-```
-
-Declare escaping checked exceptions on methods with the standard TypeScript decorator.
+Import `CheckedException` from this package. Declare escaping checked exceptions with official JSDoc `@throws {Type}`.
 
 ```ts
-import { CheckedException, throws } from '@lilysandros/checked-exceptions'
+import { CheckedException } from 'static-oop-for-aot'
 
 class ReadFailure extends CheckedException {
   private readonly path: string
@@ -106,7 +100,7 @@ class ReadFailure extends CheckedException {
 }
 
 class Reader {
-  @throws(ReadFailure)
+  /** @throws {ReadFailure} */
   public static read(path: string): void {
     if (path.length === 0) throw new ReadFailure(path)
   }
@@ -114,24 +108,28 @@ class Reader {
 ```
 
 - `static-oop/checked-exceptions` checks direct throws, calls, typed catches and rethrows.
-  Use `@throws(A, B)` for multiple classes. A superclass covers its subclasses.
-  Each exception class must extend `CheckedException`. JSDoc tags have no effect.
+  Use one `@throws {A}` tag per class. A superclass covers its subclasses.
+  Each exception class must extend `CheckedException`.
   Functions, arrows, object literal methods, constructors and accessors infer escaping
   exceptions. A caller must catch them or declare them on the enclosing class method.
   Top-level code must catch them. Constructing an instance includes its field initializers.
   Reading a getter and assigning to a setter check the corresponding accessor.
   Static fields, static blocks and computed member names run at class definition.
-- Put `@throws` on the implementation of an instance or static class method, including
-  private, async and generator methods. Overloads share the implementation contract.
-  Interface members and abstract methods use the concrete receiver when known.
-  Overrides of concrete methods may narrow the inherited exception list.
+- Put `@throws {A}` on instance methods, static methods, interface methods, abstract
+  methods, constructors, accessors and overload signatures. Overloads share the
+  implementation contract unless an overload signature declares `@throws {A}`.
+  `jsdoc/require-throws-type` requires a type on every `@throws` tag.
+  `jsdoc/no-undefined-types` requires the type name to resolve in the current file
+  and marks that import or local declaration as used.
+  JSDoc `import()` and `@import` are rejected.
+  Calls through an interface or abstract method use that signature contract.
+  Overrides and implementations may narrow the inherited list and must not widen it.
   Tuple indexing, array arguments, spread, `for...of` and `forEach` propagate exceptions
   when the selected callback runs. Storing a callback does not invoke it.
   The checker follows local array replacements, slices, conditional selections and
   iteration callbacks including `map` and `some`. For local maps it follows literals
   and key variables from `set` to `get`. A later write replaces the earlier callback for that key.
-  Otherwise the checker combines implementations linked to the signature in the
-  TypeScript program. A declaration alone provides no exception information.
+  A concrete receiver still uses the implementing method declaration.
 - Bound functions propagate on invocation. Calls through `call` and `apply`, tagged
   templates and JSX components also participate in exception checking.
 - Creating a callback defers its exceptions until invocation. For example, passing
@@ -145,8 +143,9 @@ class Reader {
   in its final `else`.
 
 The exception hierarchy and Option implementation are fixed. Remove `exceptionRoot`
-and `optionContract` from previous configurations. `static-oop/no-redundant-option`
-checks `@bloodyowl/boxed` variables and fields whose writes always produce `Some`.
+and `optionContract` from previous configurations. Import `Option`, `Dict` and
+`Result` from this package. `static-oop/no-redundant-option`
+checks `Option` variables and fields whose writes always produce `Some`.
 `static-oop/no-redundant-nullable` reports a nullable variable or field when every
 write is non-nullish. Both checks use the project's TypeScript types and run by
 default in typed mode. Each nullish default requires a reason
@@ -165,7 +164,7 @@ Probing for a member with
 `typeof row.id === 'undefined'` also violates `static-oop/no-reflection`,
 even when the member is optional.
 
-`static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Only the method decorator imported as a named or namespace member from `@lilysandros/checked-exceptions` is exempt. Class expressions, other decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
+`static-oop/no-reflection` requires stable class layouts. Use named class declarations, fixed base classes, overrides and ordinary `instanceof`. Class expressions, decorators, prototype access or replacement, `Reflect`, `Proxy` and `Symbol.hasInstance` are rejected. Iteration protocols and normal getters and setters remain available. Emitters can reuse `StaticDispatch.violates(node, () => checker)` from the package on TypeScript AST nodes before generating code.
 
 The typed rule rejects writes to declared instance and static methods, including assignment through a typed alias, destructuring, deletion and overlapping `Object.assign` keys. Override methods in a subclass. Keep replaceable callbacks in function-valued fields. Setters and ordinary data fields remain writable.
 

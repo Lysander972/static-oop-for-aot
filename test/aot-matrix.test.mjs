@@ -29,9 +29,14 @@ test('generated callback histories agree with executed callbacks', () => {
   ])cases.push(generated(name,body,body.replace('new Map()', 'new Map<string,()=>void>()').replace('new Set()', 'new Set<()=>void>()')))
   verify(cases.map(([name,method,expected])=>[name,method.replace('fail:()=>void,ok:()=>void,','').replaceAll(/\b(fail|ok)\b/g,'Work.$1'),expected]),
     'static-oop/checked-exceptions',[
-      "import { CheckedException, throws } from '@lilysandros/checked-exceptions'",
+      "import { CheckedException } from 'static-oop-for-aot'",
       'class Failure extends CheckedException {private readonly id=1}',
-      'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+      'class Work {',
+      'private constructor(){}',
+      '/** @throws {Failure} */',
+      'public static fail():void{throw new Failure()}',
+      'public static ok():void{}',
+      '}',
     ])
 })
 
@@ -74,9 +79,14 @@ test('observable callback effects across scopes, copies and feasible paths', () 
     .replace('make(x)','make(x:()=>void)')))
   verify(cases.map(([name,method,expected])=>[name,method.replace('fail:()=>void,ok:()=>void,','').replaceAll(/\b(fail|ok)\b/g,'Work.$1'),expected]),
     'static-oop/checked-exceptions',[
-      "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+      "import {CheckedException} from 'static-oop-for-aot'",
       'class Failure extends CheckedException {private readonly id=1}',
-      'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+      'class Work {',
+      'private constructor(){}',
+      '/** @throws {Failure} */',
+      'public static fail():void{throw new Failure()}',
+      'public static ok():void{}',
+      '}',
     ])
 })
 
@@ -104,9 +114,14 @@ test('array return values and the mutated source agree with execution',()=>{
   }
   verify(cases.map(([name,method,expected])=>[name,method.replace('fail:()=>void,ok:()=>void,','').replaceAll(/\b(fail|ok)\b/g,'Work.$1'),expected]),
     'static-oop/checked-exceptions',[
-      "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+      "import {CheckedException} from 'static-oop-for-aot'",
       'class Failure extends CheckedException {private readonly id=1}',
-      'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+      'class Work {',
+      'private constructor(){}',
+      '/** @throws {Failure} */',
+      'public static fail():void{throw new Failure()}',
+      'public static ok():void{}',
+      '}',
     ])
 })
 
@@ -121,9 +136,14 @@ test('map equality, guards, overwrite and delete select the reachable entries',(
     cases.push(['entry'+i+'_'+j,'(key:string):void{'+body.replace('new Map()', 'new Map<string,()=>void>()').replaceAll(/\b(fail|ok)\b/g,'Work.$1')+'}',outcomes.some(Boolean)])
   }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -138,9 +158,14 @@ test('callback sequence edits propagate independently to result and remaining ar
           cases.push(generated('edits_'+i+j+k+n,body,typed))
         }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -157,9 +182,14 @@ test('guard and overwrite order agree for both literal and variable lookup keys'
       cases.push(['key_'+i+j+k,'(key:string,flag:boolean):void{'+typed+'}',outcomes.some(Boolean)])
     }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -178,9 +208,14 @@ test('returned collections preserve selection order across chained operations',(
         cases.push(generated('chain_'+i+'_'+j+'_'+k,body,typed))
       }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -196,9 +231,14 @@ test('callback factories over data arrays run only for existing elements',()=>{
         cases.push(generated('produce_'+n+'_'+j+'_'+k,body,typed))
       }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -212,9 +252,14 @@ test('short circuit iteration executes only a reachable prefix or suffix',()=>{
         cases.push(generated('prefix_'+i+'_'+method+'_'+j,body,typed))
       }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -240,9 +285,14 @@ test('collection aliases and conditional updates agree with executed contents',(
         cases.push(generated('alias_'+i+'_'+j+'_'+receiver+k,body,typed))
       }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -265,9 +315,14 @@ test('selection predicates and guarded iteration agree with the selected functio
       cases.push(generated('guard_'+i+'_'+method+'_'+j,body,typed))
     }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -290,9 +345,14 @@ test('seeded callback histories agree with execution after multiple edits', () =
     cases.push(generated('sequence'+i,body,typed))
   }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })
 
@@ -308,8 +368,13 @@ test('branch-sensitive callback and length changes preserve subsequent positions
         body.replace('const a=', 'const a:(()=>void)[]=').replaceAll(/\b(fail|ok)\b/g,'Work.$1')))
     }
   verify(cases,'static-oop/checked-exceptions',[
-    "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
+    "import {CheckedException} from 'static-oop-for-aot'",
     'class Failure extends CheckedException {private readonly id=1}',
-    'class Work {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+    'class Work {',
+    'private constructor(){}',
+    '/** @throws {Failure} */',
+    'public static fail():void{throw new Failure()}',
+    'public static ok():void{}',
+    '}',
   ])
 })

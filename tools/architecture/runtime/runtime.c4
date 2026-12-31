@@ -1,0 +1,13 @@
+model {
+  extend project {
+    runtime = container 'runtime' {
+      #tool
+      description '提供受检异常基类，并转发 Option、Dict 和 Result。'
+      metadata {
+        sourcePath 'src/runtime'
+        entries ['src/runtime/CheckedException.ts', 'src/runtime/Boxed.ts']
+        files ['src/runtime/**/*.ts']
+      }
+    }
+  }
+}

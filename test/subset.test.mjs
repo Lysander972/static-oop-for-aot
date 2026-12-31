@@ -8,12 +8,16 @@ import plugin,{staticOop,StaticDispatch} from 'static-oop-for-aot'
 
 // The marker is the expected start of the diagnostic. Remove it before compilation.
 const shared = [
-  "import {CheckedException,throws} from '@lilysandros/checked-exceptions'",
-  "import {Option} from '@bloodyowl/boxed'",
+  "import {CheckedException,Option} from 'static-oop-for-aot'",
   'export enum Mode { First, Second }',
   'export interface RecordValue {readonly id:number}',
   'class Failure extends CheckedException {private readonly kind:number=1}',
-  'class Jobs {private constructor(){} @throws(Failure) public static fail():void{throw new Failure()} public static ok():void{}}',
+  'class Jobs {',
+  'private constructor(){}',
+  '/** @throws {Failure} */',
+  'public static fail():void{throw new Failure()}',
+  'public static ok():void{}',
+  '}',
   'class Actor {private readonly value:number=1;public read():number{return this.value} public pure(this:void):number{return 1} public set score(n:number){this.store(n)} private store(n:number):number{return n}}',
   'interface Write {(target:object, source:object):object}',
   'interface Writable {read:()=>number}',
@@ -74,7 +78,8 @@ const allowed = [
   'public static conditional(flag:boolean):void{const jobs:(()=>void)[]=flag?[Jobs.fail]:[Jobs.ok];if(!flag)for(const run of jobs)run()}',
   'public static delayed():void{const jobs:(()=>void)[]=[];jobs.push(Jobs.fail)}',
   'public static changed():void{const jobs:(()=>void)[]=[Jobs.fail].slice();jobs[0]=Jobs.ok;for(const run of jobs)run()}',
-  '@throws(Failure) public static covers():void{const jobs:(()=>void)[]=[Jobs.fail];for(const run of Array.from(jobs))run()}',
+  '/** @throws {Failure} */',
+  'public static covers():void{const jobs:(()=>void)[]=[Jobs.fail];for(const run of Array.from(jobs))run()}',
   'public static safe(flag:boolean):number{const xs:number[]=[];if(flag)xs.push(2);if(flag)xs[1]=3;return xs.length}',
   'public static valid(flag:boolean):number{const xs:number[]=[1,2];if(flag)xs.pop();if(!flag)xs[2]=3;return xs.length}',
   'public static dense():number{const xs:number[]=[];xs[xs.length]=1;return xs.length}',
@@ -163,7 +168,7 @@ const refused = [
   ['require-fallback-reason','public static missing(n:Option<number>):number{return n.toUndefined() §?? 0}'],
   ['no-redundant-arrow-type','public static duplicate():void{const run:§()=>void=():void=>Jobs.ok();run()}'],
   ['no-redundant-null-check','public static missingId(id:number):boolean{return §typeof id==="undefined"}'],
-  ['no-redundant-throws','@throws(§Failure) public static redundant():void{Jobs.ok()}'],
+  ['no-redundant-throws','/** @throws {§Failure} */\npublic static redundant():void{Jobs.ok()}'],
   ['boolean-operands','public static truthy(n:number):boolean{return §n?true:false}'],
   ['closed-world','public static host():number{return §Date.now()}'],
 ]
@@ -180,11 +185,19 @@ for (const extension of ['ts','tsx']) test('complete preset accepts exactly the 
   const expected=[]
   const dispatched=[]
   function reject([rule,marked]){
-    const line=lines.push(marked.replace('§',''))
-    const column=marked.indexOf('§')+1
+    let line=0
+    let column=0
+    let markedLine=0
+    for(const part of marked.split('\n')){
+      line=lines.push(part.replace('§',''))
+      if(part.includes('§')){
+        column=part.indexOf('§')+1
+        markedLine=line
+      }
+    }
     assert.ok(column>0)
-    expected.push(['static-oop/'+rule,line,column,2])
-    if(rule==='no-reflection')dispatched.push([line,column])
+    expected.push(['static-oop/'+rule,markedLine,column,2])
+    if(rule==='no-reflection')dispatched.push([markedLine,column])
   }
   if(extension==='tsx') lines.push('public static page():object{return <Examples.view/>}')
   else reject(['no-type-assertion','public static cast2(n:number):number{return §<number>n}'])

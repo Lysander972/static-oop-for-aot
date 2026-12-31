@@ -5,6 +5,9 @@ import manifest from './package.json' with { type: 'json' }
 
 export { StaticDispatch } from './dist/analysis/StaticDispatch.js'
 export { DispatchPlan } from './dist/analysis/DispatchPlan.js'
+export { CheckedExceptionRules } from './dist/rules/CheckedExceptionRules.js'
+export { CheckedException } from './dist/runtime/CheckedException.js'
+export { Dict, Option, Result } from './dist/runtime/Boxed.js'
 export { default as pluginNamespace } from './namespace.mjs'
 
 function libraryTable(whitelist) {
