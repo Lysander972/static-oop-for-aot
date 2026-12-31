@@ -35,6 +35,7 @@ export class Preset {
     ['static-oop/no-computed-type', 'error'],
     ['static-oop/no-redundant-arrow-type', 'error'],
     ['static-oop/no-reflection', 'error'],
+    ['static-oop/closed-world', 'error'],
     ['static-oop/no-internal-unknown', 'error'],
     ['static-oop/catch-dispatch', 'error'],
     ['unicorn/no-useless-fallback-in-spread', 'error'],
@@ -50,6 +51,7 @@ export class Preset {
     ['static-oop/no-redundant-option', 'error'],
     ['static-oop/no-redundant-nullable', 'error'],
     ['static-oop/no-redundant-null-check', 'error'],
+    ['static-oop/boolean-operands', 'error'],
   ])
   public static configure(
     options: Partial<PluginOptions>,

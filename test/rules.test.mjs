@@ -1117,7 +1117,13 @@ test('file scopes isolate plugins, test checks and exclusions', () => {
   assert.deepEqual(verify('src/a.test.ts'), [
     'static-oop/declarations', 'static-oop/declarations', 'static-oop/require-fallback-reason',
   ])
-  assert.deepEqual(verify('pages/a.ts'), ['static-oop/no-any', 'static-oop/require-fallback-reason'])
+  assert.deepEqual(verify('pages/a.ts'), [
+    'static-oop/closed-world',
+    'static-oop/closed-world',
+    'static-oop/no-any',
+    'static-oop/closed-world',
+    'static-oop/require-fallback-reason',
+  ])
   assert.ok(verify('src/a.ts').includes('static-oop/no-any'))
 })
 

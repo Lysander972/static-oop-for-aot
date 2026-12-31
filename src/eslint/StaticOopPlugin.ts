@@ -1,13 +1,14 @@
 import { TypeInformation } from '../analysis/TypeInformation.js'
 import ts from 'typescript'
 import { relative, resolve } from 'node:path'
-import type { Rule, Linter, Scope } from 'eslint'
+import type { Rule, Linter, Scope, SourceCode } from 'eslint'
 import { AccessRules } from '../rules/AccessRules.js'
 import { ReadConvergence } from '../rules/ReadConvergence.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
 import { FallbackRule } from '../rules/FallbackRule.js'
 import { FieldPresence } from '../rules/FieldPresence.js'
 import { NullComparison } from '../rules/NullComparison.js'
+import { BooleanOperands } from '../rules/BooleanOperands.js'
 import {
   StaticOop,
   type RestrictedSelector,
@@ -19,6 +20,7 @@ import { JsDocExempt, type ReviewRange } from '../analysis/JsDocExempt.js'
 import { StaticRules, StyleRule, type BoundaryContext } from '../rules/StaticRules.js'
 import { ArrowTypeRules } from '../rules/ArrowTypeRules.js'
 import { TypeRules } from '../rules/TypeRules.js'
+import { ClosedWorld, type LibraryAllow } from '../rules/ClosedWorld.js'
 
 import { Option } from '@bloodyowl/boxed'
 
@@ -38,6 +40,7 @@ export interface PluginOptions {
   readonly dictionaryTag: string
   readonly externalInputTag: string
   readonly modulePathTag: string
+  readonly whitelist: ReadonlyMap<string, LibraryAllow>
 }
 
 interface Report {
@@ -54,11 +57,11 @@ interface Services {
   readonly esTreeNodeToTSNodeMap: NodeMap<object, ts.Node>
   readonly tsNodeToESTreeNodeMap: NodeMap<ts.Node, Rule.Node>
 }
-interface ParserContext extends Rule.RuleContext {
-  readonly sourceCode: Rule.RuleContext['sourceCode'] & ServiceSource
-}
-interface ServiceSource {
+interface ParserSource extends SourceCode {
   readonly parserServices: Partial<Services>
+}
+interface ParserContext extends Rule.RuleContext {
+  readonly sourceCode: ParserSource
 }
 interface PluginMetadata {
   readonly name: string
@@ -88,6 +91,8 @@ export interface PluginRules {
   readonly 'no-redundant-option': Rule.RuleModule
   readonly 'no-redundant-nullable': Rule.RuleModule
   readonly 'no-redundant-null-check': Rule.RuleModule
+  readonly 'boolean-operands': Rule.RuleModule
+  readonly 'closed-world': Rule.RuleModule
 }
 export interface Plugin {
   readonly meta: PluginMetadata
@@ -103,7 +108,7 @@ class ParserError extends TypeError {
 export class StaticOopPlugin {
   private constructor() {}
   private static services(context: ParserContext): Partial<Services> {
-    const source: ServiceSource = context.sourceCode
+    const source: ParserSource = context.sourceCode
     return source.parserServices
   }
   private static maps(context: Rule.RuleContext): Omit<Services, 'program'> {
@@ -391,6 +396,26 @@ export class StaticOopPlugin {
           'Reject redundant null, undefined and typeof comparisons.',
           (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
             NullComparison.check(StaticOopPlugin.typed(context), source, report)
+          },
+        ),
+        'boolean-operands': StaticOopPlugin.sourceRule(
+          'Require boolean operands for boolean operators and conditions.',
+          (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+            BooleanOperands.check(StaticOopPlugin.typed(context), source, report)
+          },
+        ),
+        'closed-world': StaticOopPlugin.sourceRule(
+          'Reject syntax and library symbols outside the closed whitelist.',
+          (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+            const program: Option<ts.Program> = Option.fromNullable(
+              StaticOopPlugin.services(context).program,
+            )
+            ClosedWorld.check(
+              source,
+              program,
+              Option.fromUndefined(options.whitelist).getOr(new Map()),
+              report,
+            )
           },
         ),
       },

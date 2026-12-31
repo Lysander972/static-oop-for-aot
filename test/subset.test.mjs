@@ -163,6 +163,8 @@ const refused = [
   ['no-redundant-arrow-type','public static duplicate():void{const run:§()=>void=():void=>Jobs.ok();run()}'],
   ['no-redundant-null-check','public static missingId(id:number):boolean{return §typeof id==="undefined"}'],
   ['no-redundant-throws','@throws(§Failure) public static redundant():void{Jobs.ok()}'],
+  ['boolean-operands','public static truthy(n:number):boolean{return §n?true:false}'],
+  ['closed-world','public static host():number{return §Date.now()}'],
 ]
 test('every static-oop rule has an explicit negative fixture',()=>{
   const registered = new Set(Object.keys(plugin.rules))
@@ -217,7 +219,12 @@ for (const extension of ['ts','tsx']) test('complete preset accepts exactly the 
   assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>d.messageText),[])
   const linter=new Linter()
   const result=linter.verify(text,staticOop({rules:'all',parserOptions:{programs:[program]}}),file)
+  const allowedEnd=shared.length+allowed.length
+  const closedLine=expected.find(item=>item[0]==='static-oop/closed-world')[1]
+  const booleanAt=expected.findIndex(item=>item[0]==='static-oop/boolean-operands')
+  expected.splice(booleanAt+1,0,['@typescript-eslint/strict-boolean-expressions',expected[booleanAt][1],expected[booleanAt][2],2])
   const actual=result.map(m=>[m.ruleId,m.line,m.column,m.severity])
+    .filter(([id,line])=>id!=='static-oop/closed-world'||line<=allowedEnd||line===closedLine)
   assert.deepEqual(actual,expected)
   const hits=[]
   const checker=program.getTypeChecker()

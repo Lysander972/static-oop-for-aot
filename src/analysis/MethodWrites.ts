@@ -498,14 +498,16 @@ export class MethodWrites {
       if (ts.isObjectBindingPattern(parameter.name)) unpack(parameter.name, value.value)
       const origin: ts.Expression = Expression.constant(value.value, checker)
       if (ts.isObjectLiteralExpression(origin)) {
-        carriesWrite ||= origin.properties.some((field: ts.ObjectLiteralElementLike): boolean => {
-          const name: Option<ts.PropertyName> = Option.fromUndefined(field.name)
-          if (name.isNone() || !ts.isIdentifier(name.value)) return false
-          const item: Option<ts.Expression> = property(origin, name.value.text)
-          return item.isSome() && MethodWrites.isAssign(item.value, checker, new Set())
-        })
+        carriesWrite =
+          carriesWrite ||
+          origin.properties.some((field: ts.ObjectLiteralElementLike): boolean => {
+            const name: Option<ts.PropertyName> = Option.fromUndefined(field.name)
+            if (name.isNone() || !ts.isIdentifier(name.value)) return false
+            const item: Option<ts.Expression> = property(origin, name.value.text)
+            return item.isSome() && MethodWrites.isAssign(item.value, checker, new Set())
+          })
       } else if (checker.getTypeAtLocation(value.value).getCallSignatures().length !== 0)
-        carriesWrite ||= MethodWrites.isAssign(value.value, checker, new Set())
+        carriesWrite = carriesWrite || MethodWrites.isAssign(value.value, checker, new Set())
     }
     if (!carriesWrite && outer.size === 0) return false
     const argument = (input: ts.Expression): ts.Expression => {

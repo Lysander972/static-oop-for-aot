@@ -58,7 +58,17 @@ export default staticOop({
 - `baseline` maps project-relative paths to previous source text for `no-union`,
   `no-reflection`, `no-internal-unknown` and `catch-dispatch`. Set `strict: true`
   to check the full source for all four rules.
-- 库白名单可扩展。指定库名则该库导出全部进入白名单；指定库名及其清单则仅清单中的导出或成员进入白名单。语法种类保持封闭。
+- `whitelist` 扩展库白名单。值为 `true` 时该库导出全部进入白名单；值为成员名列表时仅清单中的导出或成员进入白名单。扩展项与内置集合取并集。语法种类保持封闭。
+
+```js
+export default staticOop({
+  whitelist: {
+    'my-lib': true,
+    'other-lib': ['read', 'write'],
+    Math: ['max', 'min'],
+  },
+})
+```
 
 ## Static checks
 

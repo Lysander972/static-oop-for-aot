@@ -12,32 +12,39 @@
 
 ### 语法集合
 
-未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、`declare`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。
+未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、`declare`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。`import type` 与 `import { type X }` 属于导入，允许。
 
 - 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出。
 - 声明只允许：类方法、构造器、访问器、私有可变字段、公开只读字段、方法内局部变量、局部箭头和函数表达式、`@throws`。
 - 语句只允许：块、`if`、`switch`、`for`、`for...of`、`while`、`do`、`return`、`throw`、`try/catch`、`break`、`continue`、表达式语句、局部声明。
-- 表达式只允许：字面量、标识符、`this`、`super`、具名成员、列表数值下标、调用、`new`、`===`/`!==`、算术与比较、`&&`/`||`、三元、对象与数组字面量、展开、解构、`instanceof`、受约束的 `typeof`、`satisfies`。
+- 表达式只允许：字面量、标识符、`this`、`super`、具名成员、列表数值下标、调用、`new`、`===`/`!==`、算术与比较、位运算、`&&`/`||`、对应复合赋值、三元、对象与数组字面量、展开、解构、`instanceof`、受约束的 `typeof`、`satisfies`。`!`、`&&`、`||`、`&&=`、`||=`、`if`/`while`/`do`/`for` 条件与三元条件必须是布尔值。
 - 类型只允许：`interface`、`enum`、`class`、普通类型参数和约束、只读集合、`Option`、具名业务异常。
 
 ### 库符号集合
 
 **默认库允许：**
 
-- `Array` / `ReadonlyArray`：`length`、`push`、`pop`、`shift`、`unshift`、`splice`、`slice`、`map`、`filter`、`forEach`、`concat`、`reverse`、`sort`、`fill`、`copyWithin`、`at`、`find`、`findLast`、`findIndex`、`findLastIndex`、`some`、`every`、`includes`、`indexOf`、`Array.from`
+- `Array` / `ReadonlyArray`：`length`、`push`、`pop`、`shift`、`unshift`、`splice`、`slice`、`map`、`filter`、`forEach`、`concat`、`reverse`、`sort`、`fill`、`copyWithin`、`at`、`find`、`findLast`、`findIndex`、`findLastIndex`、`some`、`every`、`includes`、`indexOf`、`lastIndexOf`、`flatMap`、`flat`、`join`、`keys`、`values`、`entries`、`Array.from`、`Array.isArray`
 - 元组与二进制列表：数值下标与 `length`。二进制列表为 `Int8Array`、`Uint8Array`、`Uint8ClampedArray`、`Int16Array`、`Uint16Array`、`Int32Array`、`Uint32Array`、`Float16Array`、`Float32Array`、`Float64Array`、`BigInt64Array`、`BigUint64Array`
-- `Map` / `ReadonlyMap` / `WeakMap` / `ReadonlyWeakMap`：`set`、`get`、`has`、`delete`、`clear`、`forEach`、`entries`
-- `Set` / `ReadonlySet`：`add`、`has`、`delete`、`forEach`
+- `Map` / `ReadonlyMap` / `WeakMap` / `ReadonlyWeakMap`：`set`、`get`、`has`、`delete`、`clear`、`forEach`、`entries`、`keys`、`values`、`size`
+- `Set` / `ReadonlySet`：`add`、`has`、`delete`、`forEach`、`keys`、`values`、`entries`、`size`
+- `WeakSet`：`add`、`has`、`delete`
 - `Object.assign`、`Object.is`
 - 函数的 `bind`、`call`、`apply`
+- `Math` 全部成员，`Number` 全部成员，`Infinity`、`NaN`
+- `String`：`length`、`slice`、`substring`、`includes`、`startsWith`、`endsWith`、`indexOf`、`lastIndexOf`、`charAt`、`charCodeAt`、`codePointAt`、`concat`、`trim`、`trimStart`、`trimEnd`、`toLowerCase`、`toUpperCase`、`padStart`、`padEnd`、`repeat`、`split`、`replace`、`replaceAll`、`localeCompare`、`at`、`String(...)`
+- `JSON.stringify`
+- `Promise`：`resolve`、`reject`、`all`、`allSettled`、`race`、`then`、`catch`、`finally`
+- `TypeError`
+- 类型工具：`Pick`、`Omit`、`Readonly`、`ReturnType`、`Exclude`、`Extract`、`NonNullable`、`Parameters`、`ConstructorParameters`、`InstanceType`、`ThisParameterType`、`OmitThisParameter`、`Awaited`、`Iterable`、`Iterator`、`IterableIterator`
 - 迭代协议成员
 
 **约定库允许：**
 
-- `@bloodyowl/boxed`：`Option.fromUndefined`、`fromNullable`、`isSome`、`isNone`、`match`、`tapSome`、`getOr`、`get`
+- `@bloodyowl/boxed`：`Option.fromUndefined`、`fromNullable`、`fromNull`、`fromPredicate`、`Some`、`None`、`isSome`、`isNone`、`match`、`tapSome`、`getOr`、`get`、`map`、`flatMap`、`filter`、`orElse`、`mapOr`、`equals`、`all`
 - `@lilysandros/checked-exceptions`：`CheckedException`、`throws`
 
-默认库与约定库中其余符号一律拒绝。包括 `Object.keys`、`values`、`entries`、`fromEntries`、`hasOwn`、`getOwnPropertyDescriptor`、`getOwnPropertyDescriptors`、`getOwnPropertyNames`、`getOwnPropertySymbols`、`freeze`、`seal`、`preventExtensions`、`isFrozen`、`isSealed`、`isExtensible`、`groupBy`、`Object(...)`、`new Object(...)`、`Reflect`、`Proxy`、`JSON.parse`、`RegExp.exec`、`String.match`、`Array.isArray`、裸 `Error` 构造器、`Function` 构造器。
+默认库与约定库中其余符号一律拒绝。包括 `Object.keys`、`values`、`entries`、`fromEntries`、`hasOwn`、`getOwnPropertyDescriptor`、`getOwnPropertyDescriptors`、`getOwnPropertyNames`、`getOwnPropertySymbols`、`freeze`、`seal`、`preventExtensions`、`isFrozen`、`isSealed`、`isExtensible`、`groupBy`、`Object(...)`、`new Object(...)`、`Reflect`、`Proxy`、`JSON.parse`、`RegExp.exec`、`String.match`、`Partial`、`Record`、裸 `Error` 构造器、`Function` 构造器、`Boolean(...)`。
 
 项目内符号解析到本 Program 的类、接口、枚举、方法、字段，按后文名义类型、写入和接收者规则判定。
 
@@ -48,12 +55,13 @@
 - 指定库名：该库解析到的导出全部进入白名单。
 - 指定库名及其清单：仅清单中的导出或成员进入白名单。
 
-扩展项与内置集合合并。未写入扩展的库仍按封闭集合拒绝。
+扩展项与内置集合取并集。未写入扩展的库仍按封闭集合拒绝。
 
 ## 声明和类型
 
 | 规则 | 接受 | 拒绝 |
 | --- | --- | --- |
+| `closed-world` | 语法种类与库符号均在封闭白名单内，含使用者扩展的库名或库内清单 | 未列入的语法种类、未列入的默认库或约定库符号、解析失败的库引用 |
 | `declarations` | 顶层导入、具名类、接口、枚举。类方法、局部箭头与函数表达式。显式访问级别、私有可变字段、公开只读字段、只读集合形参 | 顶层变量（含导出的变量）、顶层行为语句、独立函数声明、类型谓词、可选形参与接口可选成员、显式 `undefined` 类型、公开可变字段、可变数组或 Map、Set 形参 |
 | `named-exports` | 直接导出类、接口、枚举 | 导出变量或单独的命名导出列表 |
 | `nominal-class` | 类声明含 `private` 实例字段或私有构造器 | 仅有静态字段、方法或公开实例字段的类 |
@@ -154,6 +162,7 @@ export class Update {
 | `no-redundant-option` | 变量或字段可能写入 `None` | 变量或字段的所有赋值都保证为 `Some`，必须移除 `Option` 包装 |
 | `no-redundant-nullable` | 存在可能缺值的赋值路径 | 变量或字段的所有赋值都非空，必须移除多余的 `null`、`undefined` 或字段 `?` 标注 |
 | `no-redundant-null-check` | 比较结果仍有两种可能，如用 `typeof x === 'object'` 区分数组和 `undefined` | 非空值与 `null` 或 `undefined` 的相等、不等或大小比较。按当前位置的类型，`typeof` 与类型名的 `==`、`===`、`!=`、`!==` 比较恒真或恒假也报错。支持左右互换、`switch` 分支和 `Object.is` |
+| `boolean-operands` | `!`、`&&`、`||`、`&&=`、`||=`、条件语句和三元条件都使用布尔值 | 非布尔值进入上述运算或条件，包括用真值判断做判空 |
 
 `typeof` 检查覆盖 `object`、`function`、`string`、`number`、`boolean`、`bigint`、`symbol` 和 `undefined`。例如，数组和 `null` 的结果都是 `'object'`，两者的联合类型再判 `'object'` 就是冗余判断。若已在分支中收窄为字符串，再判 `'string'` 或 `'number'` 都会报错。
 

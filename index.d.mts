@@ -63,10 +63,14 @@ export type RuleId =
   | 'eslint-comments/require-description'
   | 'unicorn/no-useless-fallback-in-spread'
 
-export interface StaticOopOptions extends Partial<PluginOptions> {
+export interface UserWhitelist {
+  readonly [library: string]: true | readonly string[]
+}
+export interface StaticOopOptions extends Omit<Partial<PluginOptions>, 'whitelist'> {
   readonly rules?:
     | 'all'
     | Partial<Record<RuleId, boolean | readonly [Linter.RuleSeverity, ...unknown[]]>>
+  readonly whitelist?: UserWhitelist
 }
 export declare function staticOop(options?: StaticOopOptions): Linter.Config[]
 declare const plugin: ESLint.Plugin &

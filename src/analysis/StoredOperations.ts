@@ -133,10 +133,7 @@ export class StoredOperations {
       return Expression.lookup(symbols, symbol.value).getOr(item)
     }
     let paths: ts.Expression[][] = [[]]
-    const entries: Map<ts.Expression, ts.Expression> = new Map<
-      ReturnType<typeof key>,
-      ts.Expression
-    >()
+    const entries: Map<ts.Expression, ts.Expression> = new Map<ts.Expression, ts.Expression>()
     const type: ts.Type = checker.getTypeAtLocation(value)
     const isArray: boolean = checker.isArrayType(type) || checker.isTupleType(type)
     const append = (item: ts.Expression, spread: boolean): boolean => {
