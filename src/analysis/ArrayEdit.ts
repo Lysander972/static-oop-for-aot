@@ -86,11 +86,14 @@ export class ArrayEdit {
     return current
   }
 
-  private constructor(
-    public readonly start: number,
-    public readonly removed: number,
-    public readonly inserted: readonly ts.Expression[],
-  ) {}
+  public readonly start: number
+  public readonly removed: number
+  public readonly inserted: readonly ts.Expression[]
+  private constructor(start: number, removed: number, inserted: readonly ts.Expression[]) {
+    this.start = start
+    this.removed = removed
+    this.inserted = inserted
+  }
 
   /** Apply a length-preserving edit to the slots of one reachable array. */
   public static reorder<T>(

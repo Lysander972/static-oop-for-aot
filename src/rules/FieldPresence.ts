@@ -15,12 +15,15 @@ enum Presence {
 }
 
 export class FieldPresence {
+  private readonly checker: ts.TypeChecker
   private readonly nullable: Map<ts.SourceFile, Finding[]> = new Map()
   private readonly boxed: Map<ts.SourceFile, Finding[]> = new Map()
   private readonly writes: Map<ts.Declaration, Presence> = new Map()
   private readonly delayed: Set<ts.VariableDeclaration> = new Set()
 
-  private constructor(private readonly checker: ts.TypeChecker) {}
+  private constructor(checker: ts.TypeChecker) {
+    this.checker = checker
+  }
 
   public static check(program: ts.Program): FieldPresence {
     const analysis: FieldPresence = new FieldPresence(program.getTypeChecker())
@@ -202,9 +205,7 @@ export class FieldPresence {
     if (target.isNone() || call.arguments.length < 2) return
     if (
       !TypeInformation.isObjectMethod(
-        Expression.signature(call, this.checker).flatMap(
-          (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
-        ),
+        Expression.signatureDeclaration(call, this.checker),
         'assign',
       )
     )
@@ -324,13 +325,8 @@ export class FieldPresence {
   }
 
   private constructsSome(value: ts.CallExpression): boolean {
-    const signature: Option<ts.SignatureDeclaration> = Expression.signature(
-      value,
-      this.checker,
-    ).flatMap(
-      (resolved: ts.Signature): Option<ts.SignatureDeclaration> =>
-        Option.fromUndefined(resolved.getDeclaration()),
-    )
+    const signature: Option<NonNullable<ts.Signature['declaration']>> =
+      Expression.signatureDeclaration(value, this.checker)
     if (signature.isNone() || !this.owns(signature.value)) return false
     const owner: ts.Node = signature.value.parent
     if (

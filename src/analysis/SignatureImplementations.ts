@@ -4,6 +4,7 @@ import { Expression } from './Expression.js'
 
 /** Index implementations by their contract declarations, never by member spelling alone. */
 export class SignatureImplementations {
+  private readonly program: ts.Program
   private readonly checker: ts.TypeChecker
   private readonly implementations: Map<ts.Declaration, Set<ts.Declaration>> = new Map<
     ts.Declaration,
@@ -15,7 +16,8 @@ export class SignatureImplementations {
   >()
   private indexed: boolean = false
 
-  public constructor(private readonly program: ts.Program) {
+  public constructor(program: ts.Program) {
+    this.program = program
     this.checker = program.getTypeChecker()
   }
 

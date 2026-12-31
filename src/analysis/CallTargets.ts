@@ -79,6 +79,7 @@ enum Flow {
 }
 
 export class CallTargets {
+  private readonly program: ts.Program
   public readonly signatures: SignatureImplementations
   private readonly checker: ts.TypeChecker
   public readonly conditions: FlowConditions
@@ -117,7 +118,8 @@ export class CallTargets {
     return point
   }
 
-  public constructor(private readonly program: ts.Program) {
+  public constructor(program: ts.Program) {
+    this.program = program
     this.checker = program.getTypeChecker()
     this.conditions = new FlowConditions(this.checker)
     this.signatures = new SignatureImplementations(program)
@@ -2139,10 +2141,10 @@ export class CallTargets {
       return caller
     const bindings: Bindings = new Map()
     if (!ts.isNewExpression(value)) return bindings
-    const signature: Option<ts.Node> = Expression.signature(value, this.checker).flatMap(
-      (resolved: ts.Signature): Option<ts.Node> => Option.fromUndefined(resolved.declaration),
-    )
-    if (signature.isNone() || !ts.isConstructorDeclaration(signature.value)) return bindings
+    const owner: Option<ts.ClassLikeDeclaration> = Expression.constructedClass(value, this.checker)
+    if (owner.isNone()) return bindings
+    const signature: Option<ts.ConstructorDeclaration> = Expression.constructorMember(owner.value)
+    if (signature.isNone()) return bindings
     const declaration: Option<ts.FunctionLikeDeclaration> = this.implementationOf(signature.value)
     if (declaration.isNone()) return bindings
     return this.bind(

@@ -38,16 +38,27 @@ export class TypeRules {
       }
     }
     if (ts.isClassDeclaration(node)) {
-      const barrier: boolean = node.members.some((member: ts.ClassElement): boolean => {
-        if (!ts.isConstructorDeclaration(member) && !ts.isPropertyDeclaration(member)) {
-          return false
-        }
-        const privateMember: boolean = TypeRules.hasModifier(member, ts.SyntaxKind.PrivateKeyword)
+      let barrier: boolean = false
+      for (const member of node.members) {
         if (ts.isConstructorDeclaration(member)) {
-          return privateMember
+          if (TypeRules.hasModifier(member, ts.SyntaxKind.PrivateKeyword)) {
+            barrier = true
+          }
+          for (const parameter of member.parameters) {
+            if (ts.isParameterPropertyDeclaration(parameter, member)) {
+              report('构造器参数属性不受支持；实例状态必须写成成员。')
+            }
+          }
+          continue
         }
-        return privateMember && !TypeRules.hasModifier(member, ts.SyntaxKind.StaticKeyword)
-      })
+        if (
+          ts.isPropertyDeclaration(member) &&
+          TypeRules.hasModifier(member, ts.SyntaxKind.PrivateKeyword) &&
+          !TypeRules.hasModifier(member, ts.SyntaxKind.StaticKeyword)
+        ) {
+          barrier = true
+        }
+      }
       if (!barrier) {
         report('类必须以私有构造器或私有实例成员维持名义屏障；同构类禁止结构兼容。')
       }

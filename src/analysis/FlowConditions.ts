@@ -13,12 +13,15 @@ export interface FlowFact {
 
 /** A fact is reusable only while its source has a single value. */
 export class FlowConditions {
+  private readonly checker: ts.TypeChecker
   private readonly stable: Map<ts.Symbol, boolean> = new Map<ts.Symbol, boolean>()
   private readonly known: Map<ts.Symbol, boolean> = new Map<ts.Symbol, boolean>()
   private readonly arguments: Map<ts.Symbol, FlowFact> = new Map<ts.Symbol, FlowFact>()
   private readonly numbers: Map<ts.Symbol, number> = new Map<ts.Symbol, number>()
 
-  public constructor(private readonly checker: ts.TypeChecker) {}
+  public constructor(checker: ts.TypeChecker) {
+    this.checker = checker
+  }
 
   public static selected(part: ts.Statement, truth: Option<boolean>): Option<ts.Statement> {
     return ts.isIfStatement(part) && truth.isSome()

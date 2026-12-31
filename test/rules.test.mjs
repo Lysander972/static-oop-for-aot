@@ -477,12 +477,16 @@ test('class definition, construction, access and deferred calls have distinct ex
     }
     class Parent { constructor() { fail() } }
     class Child extends Parent { constructor() { super() } }
+    class ImplicitParent { value = fail() }
+    class ImplicitChild extends ImplicitParent {}
     class Caller {
       staticInit() { class A { static x = fail() } }
       block() { class A { static { fail() } } }
       definition() { class A { x = fail() } }
       construct() { new Values() }
       explicitSuper() { new Child() }
+      implicitConstruct() { new ImplicitParent() }
+      implicitSuper() { new ImplicitChild() }
       getter() { return Values.value }
       setter() { Values.value = 1 }
       field() { Values.action() }
@@ -495,7 +499,7 @@ test('class definition, construction, access and deferred calls have distinct ex
       tagged() { tag\`input\` }
       defaultBinding() { defaults({}) }
     }
-  `, ['staticInit', 'block', 'construct', 'explicitSuper', 'getter', 'setter', 'field', 'invoked',
+  `, ['staticInit', 'block', 'construct', 'explicitSuper', 'implicitConstruct', 'implicitSuper', 'getter', 'setter', 'field', 'invoked',
       'bound', 'call', 'apply', 'tagged', 'defaultBinding'])
 })
 
@@ -968,6 +972,32 @@ test('class identity, dynamic types and dictionary contracts are independent rul
   const result = lint('class X {} class Y { private id: number } type Unsafe = Map<string, any>')
   for(const name of ['nominal-class','no-type-alias','typed-dictionary','no-any']) assert.equal(select(name,result).length,1,name)
   assert.equal(select('no-computed-type',lint('type X<T> = T extends string ? T : never')).length,1)
+})
+
+test('constructor parameter properties are rejected as unsupported sugar', () => {
+  const sugar = '构造器参数属性不受支持；实例状态必须写成成员。'
+  const barrier = '类必须以私有构造器或私有实例成员维持名义屏障；同构类禁止结构兼容。'
+  const stored = lint('class Stored { constructor(private readonly value: number) {} }')
+  assert.deepEqual(select('nominal-class', stored).map(item => item.message), [sugar, barrier])
+  const kept = lint('class Kept { private readonly id: number = 0; constructor(private readonly value: number) {} }')
+  assert.deepEqual(select('nominal-class', kept).map(item => item.message), [sugar])
+  const written = lint('class Written { private readonly value: number; constructor(value: number) { this.value = value } }')
+  assert.deepEqual(select('nominal-class', written), [])
+})
+
+test('implicit constructors and super calls to implicit bases keep checking', () => {
+  const source = [
+    'class Base { public read(): number { return 1 } }',
+    'class Child extends Base { public constructor() { super() } }',
+    'class Held { private readonly id: number = 0 }',
+    'new Child()',
+    'new Held()',
+  ].join('\n')
+  const project = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(project).map(d => d.messageText), [])
+  const result = linter.verify(source, staticOop({ parserOptions: { programs: [project] }, rules: 'all' }), fileName)
+  assert.deepEqual(result.filter(item => item.fatal), [])
+  assert.equal(select('nominal-class', result).length, 2)
 })
 
 test('named contracts pass and nested anonymous contracts fail', () => {

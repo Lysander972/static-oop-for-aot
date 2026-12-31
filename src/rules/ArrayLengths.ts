@@ -28,10 +28,14 @@ export class ArrayLengths {
   private readonly conditions: FlowConditions
   private readonly parameters: Map<ts.Symbol, ts.Expression> = new Map<ts.Symbol, ts.Expression>()
 
+  private readonly checker: ts.TypeChecker
+  private readonly report: (position: number, message: string) => void
   public constructor(
-    private readonly checker: ts.TypeChecker,
-    private readonly report: (position: number, message: string) => void,
+    checker: ts.TypeChecker,
+    report: (position: number, message: string) => void,
   ) {
+    this.checker = checker
+    this.report = report
     this.conditions = new FlowConditions(checker)
   }
 

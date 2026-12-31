@@ -87,9 +87,8 @@ export class Expression {
 
   public static boxedName(call: ts.CallExpression, checker: ts.TypeChecker): Option<string> {
     if (!ts.isPropertyAccessExpression(call.expression)) return Option.None()
-    const declaration: Option<ts.Node> = Expression.signature(call, checker).flatMap(
-      (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
-    )
+    const declaration: Option<NonNullable<ts.Signature['declaration']>> =
+      Expression.signatureDeclaration(call, checker)
     if (declaration.isNone()) return Option.None()
     const file: string = declaration.value.getSourceFile().fileName.replaceAll('\\', '/')
     if (!file.endsWith('/@bloodyowl/boxed/dist/src/OptionResult.d.ts')) return Option.None()
@@ -102,6 +101,45 @@ export class Expression {
 
   public static signature(call: ts.CallLikeExpression, checker: ts.TypeChecker): Option<ts.Signature> {
     return Option.fromUndefined(checker.getResolvedSignature(call))
+  }
+
+  public static signatureDeclaration(
+    call: ts.CallLikeExpression,
+    checker: ts.TypeChecker,
+  ): Option<NonNullable<ts.Signature['declaration']>> {
+    return Expression.signature(call, checker).flatMap(
+      (signature: ts.Signature): Option<NonNullable<ts.Signature['declaration']>> =>
+        Option.fromUndefined(signature.declaration),
+    )
+  }
+
+  public static constructedClass(
+    call: ts.CallLikeExpression,
+    checker: ts.TypeChecker,
+  ): Option<ts.ClassLikeDeclaration> {
+    const declared: Option<NonNullable<ts.Signature['declaration']>> =
+      Expression.signatureDeclaration(call, checker)
+    if (
+      declared.isSome() &&
+      ts.isConstructorDeclaration(declared.value) &&
+      ts.isClassLike(declared.value.parent)
+    )
+      return Option.Some(declared.value.parent)
+    if (!ts.isCallExpression(call) && !ts.isNewExpression(call)) return Option.None()
+    return Expression.symbol(call.expression, checker)
+      .map((symbol: ts.Symbol): ts.Symbol =>
+        (symbol.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(symbol) : symbol,
+      )
+      .flatMap(Expression.valueDeclaration)
+      .flatMap((declaration: ts.Declaration): Option<ts.ClassLikeDeclaration> =>
+        ts.isClassLike(declaration) ? Option.Some(declaration) : Option.None(),
+      )
+  }
+
+  public static constructorMember(
+    owner: ts.ClassLikeDeclaration,
+  ): Option<ts.ConstructorDeclaration> {
+    return Option.fromUndefined(owner.members.find(ts.isConstructorDeclaration))
   }
 
   public static declaration(node: ts.Node, checker: ts.TypeChecker): Option<ts.Declaration> {

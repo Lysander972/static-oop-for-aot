@@ -98,8 +98,10 @@ Declare escaping checked exceptions on methods with the standard TypeScript deco
 import { CheckedException, throws } from '@lilysandros/checked-exceptions'
 
 class ReadFailure extends CheckedException {
-  public constructor(private readonly path: string) {
+  private readonly path: string
+  public constructor(path: string) {
     super(path)
+    this.path = path
   }
 }
 

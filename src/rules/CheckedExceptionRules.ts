@@ -834,9 +834,11 @@ export class CheckedExceptionRules {
       )
       if (owner.isSome() && ts.isClassLike(owner.value))
         return CheckedExceptionRules.construction(owner.value, args, checker, root, findings)
-      const signature: Option<ts.Node> = Expression.signature(node, checker).flatMap(
-        (resolved: ts.Signature): Option<ts.Node> => Option.fromUndefined(resolved.declaration),
-      )
+      const constructed: Option<ts.ClassLikeDeclaration> = Expression.constructedClass(node, checker)
+      if (constructed.isSome())
+        return CheckedExceptionRules.construction(constructed.value, args, checker, root, findings)
+      const signature: Option<NonNullable<ts.Signature['declaration']>> =
+        Expression.signatureDeclaration(node, checker)
       if (
         signature.isSome() &&
         (ts.isConstructSignatureDeclaration(signature.value) ||
@@ -856,13 +858,12 @@ export class CheckedExceptionRules {
       return resolved.flatMap((target: CallTarget): readonly ExceptionType[] =>
         CheckedExceptionRules.invoke(target, args, checker, root, findings, Option.Some(node)),
       )
-    const implementation: Option<ts.FunctionLikeDeclaration> = Expression.signature(node, checker)
-      .flatMap(
-        (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
-      )
-      .flatMap((signature: ts.Node): Option<ts.FunctionLikeDeclaration> =>
-        targets.implementation(signature),
-      )
+    const implementation: Option<ts.FunctionLikeDeclaration> = Expression.signatureDeclaration(
+      node,
+      checker,
+    ).flatMap((signature: NonNullable<ts.Signature['declaration']>): Option<ts.FunctionLikeDeclaration> =>
+      targets.implementation(signature),
+    )
     if (implementation.isSome())
       return CheckedExceptionRules.invoke(
         { declaration: implementation.value, bindings },
