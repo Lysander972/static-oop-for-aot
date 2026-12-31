@@ -1047,7 +1047,16 @@ test('allowing a default page function keeps other declarations checked', () => 
     allowDefaultFunction: true,
   })
   assert.deepEqual([...new Set(select('declarations', result).map(m => m.line))], [2])
-  assert.equal(select('declarations', lint('export default 1', {allowDefaultFunction: true})).length, 1)
+  assert.equal(select('declarations', lint('export default function Page() {}')).length > 0, true)
+})
+
+test('default exports are accepted without lifting other top-level restrictions', () => {
+  for (const source of ['export default 1', 'export default class Sample { private constructor() {} }']) {
+    const diagnostics = lint(source, {rules: 'all'})
+    assert.deepEqual(select('declarations', diagnostics), [])
+    assert.deepEqual(select('closed-world', diagnostics), [])
+  }
+  assert.equal(select('closed-world', lint('export = 1', {rules: 'all'})).length > 0, true)
 })
 
 test('the copy detector is a development check only', () => {
@@ -1118,7 +1127,6 @@ test('file scopes isolate plugins, test checks and exclusions', () => {
     'static-oop/declarations', 'static-oop/declarations', 'static-oop/require-fallback-reason',
   ])
   assert.deepEqual(verify('pages/a.ts'), [
-    'static-oop/closed-world',
     'static-oop/closed-world',
     'static-oop/no-any',
     'static-oop/closed-world',

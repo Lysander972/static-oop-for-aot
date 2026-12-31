@@ -334,7 +334,7 @@ export class StaticOopPlugin {
         },
       )
     return {
-      meta: { name: 'static-oop-for-aot', version: '0.10.1' },
+      meta: { name: 'static-oop-for-aot', version: '0.10.2' },
       rules: {
         declarations: StaticOopPlugin.syntaxRule(...syntax.restrictedSyntax),
         'no-type-assertion': StaticOopPlugin.syntaxRule(...syntax.assertions),

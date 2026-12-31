@@ -60,6 +60,13 @@ test('closed world allows the TypeScript compiler API by default', () => {
   assert.equal(verify(source).length, 0)
 })
 
+test('closed world accepts default exports with allowed syntax', () => {
+  assert.equal(verify('export default class Sample {private constructor(){}}').length, 0)
+  assert.equal(verify('export default 1').length, 0)
+  assert.equal(verify('export default function sample():number{return 1}').length, 0)
+  assert.equal(verify('export default 1 as number').length > 0, true)
+})
+
 test('closed world rejects unlisted syntax kinds', () => {
   const namespaced = 'namespace Hidden {export class Item {private constructor(){}}}'
   assert.equal(verify(namespaced).length > 0, true)

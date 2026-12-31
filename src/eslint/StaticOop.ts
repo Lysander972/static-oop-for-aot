@@ -226,10 +226,10 @@ export class StaticOop {
         selector:
           'Program > :not(ImportDeclaration):not(ClassDeclaration):not(TSInterfaceDeclaration):not(TSEnumDeclaration):not(TSTypeAliasDeclaration):not(ExportNamedDeclaration)' +
           (allowDefaultFunction
-            ? ':not(ExportDefaultDeclaration[declaration.type="FunctionDeclaration"])'
-            : '') +
+            ? ':not(ExportDefaultDeclaration)'
+            : ':not(ExportDefaultDeclaration:not([declaration.type="FunctionDeclaration"]))') +
           topLevelExceptions,
-        message: '顶层只允许 import、class、interface、enum、type 别名。',
+        message: '顶层只允许 import、class、interface、enum、type 别名及允许的默认导出。',
       })
       restrictedSyntax.push({
         selector: 'Program > ExportNamedDeclaration > VariableDeclaration',

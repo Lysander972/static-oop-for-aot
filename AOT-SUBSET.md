@@ -14,7 +14,7 @@
 
 未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、`declare`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。`import type` 与 `import { type X }` 属于导入，允许。
 
-- 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出。
+- 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出。`export default` 可导出允许的声明或表达式。默认导出函数声明需要启用 `allowDefaultFunction`。
 - 声明只允许：类方法、构造器、访问器、私有可变字段、公开只读字段、方法内局部变量、局部箭头和函数表达式、`@throws`。
 - 语句只允许：块、`if`、`switch`、`for`、`for...of`、`while`、`do`、`return`、`throw`、`try/catch`、`break`、`continue`、表达式语句、局部声明。
 - 表达式只允许：字面量、标识符、`this`、`super`、具名成员、列表数值下标、调用、`new`、`===`/`!==`、算术与比较、位运算、`&&`/`||`、对应复合赋值、三元、对象与数组字面量、展开、解构、`instanceof`、受约束的 `typeof`、`satisfies`。`!`、`&&`、`||`、`&&=`、`||=`、`if`/`while`/`do`/`for` 条件与三元条件必须是布尔值。

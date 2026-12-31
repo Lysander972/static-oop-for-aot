@@ -65,6 +65,18 @@ export class ClosedWorld {
       return false
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
       return true
+    // TypeScript uses ExportAssignment for both export default and export =.
+    if (ts.isExportAssignment(node) && Option.fromUndefined(node.isExportEquals).getOr(false))
+      return true
+    // Only default-exported function declarations belong to the syntax subset.
+    if (ts.isFunctionDeclaration(node))
+      return !Option.fromUndefined(ts.getModifiers(node)).mapOr(
+        false,
+        (modifiers: readonly ts.Modifier[]): boolean =>
+          modifiers.some(
+            (modifier: ts.Modifier): boolean => modifier.kind === ts.SyntaxKind.DefaultKeyword,
+          ),
+      )
     if (ts.isVoidExpression(node)) return !ts.isExpressionStatement(node.parent)
     if (node.kind < ts.SyntaxKind.FirstNode) return ClosedWorld.rejectedToken(node.kind)
     if (!ClosedWorld.kinds.has(node.kind) || ClosedWorld.optionalChain(node)) return true
@@ -777,6 +789,7 @@ export class ClosedWorld {
     ts.SyntaxKind.TypeKeyword,
     ts.SyntaxKind.ExportKeyword,
     ts.SyntaxKind.ExportDeclaration,
+    ts.SyntaxKind.ExportAssignment,
     ts.SyntaxKind.ClassDeclaration,
     ts.SyntaxKind.ClassKeyword,
     ts.SyntaxKind.InterfaceDeclaration,
