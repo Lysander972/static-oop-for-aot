@@ -1,7 +1,7 @@
 import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
 import { Expression } from './Expression.js'
-import { ArrayEdit } from './ArrayEdit.js'
+import { ArrayEdit, type RestBinding } from './ArrayEdit.js'
 import { FlowConditions } from './FlowConditions.js'
 import { SignatureImplementations } from './SignatureImplementations.js'
 
@@ -11,6 +11,10 @@ interface Visited extends Set<ts.Expression> {}
 /** One reachable array state: the candidate targets held by each slot. */
 interface Sequence extends MutableList<CallTarget[]> {}
 interface RemovedElements extends Map<ts.CallExpression, Sequence> {}
+interface OptionTap {
+  readonly payload: ts.Expression
+  readonly callback: ts.Expression
+}
 export interface Bindings extends ReadonlyMap<ts.Declaration, readonly CallTarget[]> {}
 
 export interface TargetDetails {
@@ -120,11 +124,11 @@ export class CallTargets {
   }
 
   private numberOf(expression: ts.Expression): Option<number> {
-    return Option.fromUndefined(Expression.number(expression, this.checker))
+    return Expression.number(expression, this.checker)
   }
 
   private declarationOf(node: ts.Node): Option<ts.Declaration> {
-    return Option.fromUndefined(this.checker.getSymbolAtLocation(node)?.valueDeclaration)
+    return Expression.declaration(node, this.checker)
   }
 
   private truthOf(expression: ts.Expression): Option<boolean> {
@@ -191,8 +195,8 @@ export class CallTargets {
       !['call', 'apply', 'bind'].includes(access.name.text)
     )
       return
-    const declaration: Option<ts.Node> = Option.fromUndefined(
-      this.checker.getResolvedSignature(call)?.declaration,
+    const declaration: Option<ts.Node> = Expression.signature(call, this.checker).flatMap(
+      (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
     )
     if (
       declaration.isSome() &&
@@ -203,36 +207,39 @@ export class CallTargets {
   }
 
   /** @fallback A named declaration without symbol declarations has no overload implementation. */
-  public implementation(
-    node: ts.Node,
-  ): ReturnType<Option<ts.FunctionLikeDeclaration>['toUndefined']> {
+  public implementation(node: ts.Node): Option<ts.FunctionLikeDeclaration> {
     if (ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) {
-      if (this.declaredBody(node).isSome()) return node
+      if (this.declaredBody(node).isSome()) return Option.Some(node)
       const name: Option<ts.Node> = Option.fromUndefined(node.name)
       if (name.isSome()) {
-        for (const item of this.checker.getSymbolAtLocation(name.value)?.declarations ?? [])
+        for (const item of Expression.symbol(name.value, this.checker)
+          .flatMap(Expression.declarations)
+          .getOr([]))
           if (
             (ts.isMethodDeclaration(item) || ts.isFunctionDeclaration(item)) &&
             this.declaredBody(item).isSome()
           )
-            return item
+            return Option.Some(item)
       }
     }
     if (ts.isConstructorDeclaration(node))
-      return node.parent.members
-        .filter(ts.isConstructorDeclaration)
-        .find((item: ts.ConstructorDeclaration): boolean => this.declaredBody(item).isSome())
+      return Option.fromUndefined(
+        node.parent.members
+          .filter(ts.isConstructorDeclaration)
+          .find((item: ts.ConstructorDeclaration): boolean => this.declaredBody(item).isSome()),
+      )
     if (
       ts.isArrowFunction(node) ||
       ts.isFunctionExpression(node) ||
       ts.isGetAccessorDeclaration(node) ||
       ts.isSetAccessorDeclaration(node)
     )
-      return node
+      return Option.Some(node)
+    return Option.None()
   }
 
   private implementationOf(node: ts.Node): Option<ts.FunctionLikeDeclaration> {
-    return Option.fromUndefined(this.implementation(node))
+    return this.implementation(node)
   }
 
   private propertyInput(property: ts.Node): Option<ts.Expression> {
@@ -256,7 +263,8 @@ export class CallTargets {
       const supplied: Option<ts.Expression> = Option.fromUndefined(args[index])
       const initializer: Option<ts.Expression> = Option.fromUndefined(parameter.initializer)
       const defaults: boolean =
-        initializer.isSome() && this.mayBeUndefined(args[index], caller, seen)
+        initializer.isSome() &&
+        this.mayBeUndefined(Expression.item(args, index), caller, seen)
       const argument: Option<ts.Expression> = supplied.isSome() ? supplied : initializer
       const argumentType: Option<ts.Type> = argument.map(
         (value: ts.Expression): ts.Type => this.checker.getTypeAtLocation(value),
@@ -288,8 +296,9 @@ export class CallTargets {
           const label: Option<ts.Node> = Option.fromUndefined(property.name)
           if (label.isNone() || !ts.isIdentifier(label.value)) continue
           const name: string = label.value.text
-          const field: Option<ts.Declaration> = Option.fromUndefined(
-            type.getProperty(name)?.valueDeclaration,
+          const field: Option<ts.Declaration> = Expression.property(type, name).flatMap(
+            (symbol: ts.Symbol): Option<ts.Declaration> =>
+              Option.fromUndefined(symbol.valueDeclaration),
           )
           if (field.isNone()) continue
           const input: Option<ts.Expression> = this.propertyInput(property)
@@ -304,10 +313,14 @@ export class CallTargets {
           bindings.set(field.value, targets)
           if (ts.isObjectBindingPattern(parameter.name))
             for (const element of parameter.name.elements)
-              if ((element.propertyName ?? element.name).getText() === name) {
+              if (
+                Option.fromUndefined(element.propertyName)
+                  .mapOr(element.name, (property: ts.PropertyName): ts.Node => property)
+                  .getText() === name
+              ) {
                 const initial: Option<ts.Expression> = Option.fromUndefined(element.initializer)
                 const fallback: readonly CallTarget[] =
-                  initial.isSome() && this.usesDefault(element, bindings, value)
+                  initial.isSome() && this.usesDefault(element, bindings, Option.Some(value))
                     ? this.resolve(initial.value, bindings, new Set(seen))
                     : []
                 bindings.set(element, [...targets, ...fallback])
@@ -337,7 +350,7 @@ export class CallTargets {
 
   private slot(item: ts.Expression, bindings: Bindings, seen: Visited): CallTarget[] {
     const group: CallTarget[] = [...this.resolve(item, bindings, new Set(seen))]
-    if (this.mayBeUndefined(item, bindings, seen)) this.optionalSlots.add(group)
+    if (this.mayBeUndefined(Option.Some(item), bindings, seen)) this.optionalSlots.add(group)
     return group
   }
 
@@ -360,11 +373,10 @@ export class CallTargets {
   }
 
   public mayBeUndefined(
-    item: ts.VariableDeclaration['initializer'],
+    argument: Option<ts.Expression>,
     bindings: Bindings,
     seen: Visited = new Set<ts.Expression>(),
   ): boolean {
-    const argument: Option<ts.Expression> = Option.fromUndefined(item)
     if (argument.isNone()) return true
     if (!this.conditions.mayBeUndefined(argument.value)) return false
     const input: ts.Expression = this.conditions.select(argument.value)
@@ -418,15 +430,18 @@ export class CallTargets {
   public usesDefault(
     element: ts.BindingElement,
     bindings: Bindings,
-    argument: ts.VariableDeclaration['initializer'] = undefined,
+    argument: Option<ts.Expression> = Option.None(),
   ): boolean {
     const pattern: ts.BindingPattern = element.parent
     const owner: ts.Node = pattern.parent
-    const source: Option<ts.Expression> = Option.fromUndefined(
-      ts.isVariableDeclaration(owner) ? owner.initializer : argument,
-    )
+    const source: Option<ts.Expression> = ts.isVariableDeclaration(owner)
+      ? Option.fromUndefined(owner.initializer)
+      : argument
     if (ts.isObjectBindingPattern(pattern)) {
-      const key: ts.Node = element.propertyName ?? element.name
+      const key: ts.Node = Option.fromUndefined(element.propertyName).mapOr(
+        element.name,
+        (property: ts.PropertyName): ts.Node => property,
+      )
       if (source.isNone() || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key))) return true
       const receiver: ts.Expression = this.conditions.select(source.value)
       const field: Option<ts.Symbol> = Option.fromUndefined(
@@ -485,10 +500,12 @@ export class CallTargets {
     seen: Visited,
   ): MutableList<Sequence> {
     const current: ts.Expression = this.arrayIdentity(expression)
-    const active: Option<Sequence> = Option.fromUndefined(
-      this.liveArrays.get(current) ??
-        (ts.isCallExpression(current) ? this.returnedElements.get(current) : undefined),
-    )
+    const live: Option<Sequence> = Expression.lookup(this.liveArrays, current)
+    const active: Option<Sequence> = live.isSome()
+      ? live
+      : ts.isCallExpression(current)
+        ? Expression.lookup(this.returnedElements, current)
+        : Option.None()
     if (active.isSome()) return [active.value]
     // Apply the guard at the read before selecting a conditional initializer.
     for (
@@ -542,7 +559,7 @@ export class CallTargets {
       !ts.isVariableDeclaration(list.parent)
         ? initializer
         : list
-    const block: Option<ts.BlockLike> = Option.fromUndefined(ArrayEdit.block(owner))
+    const block: Option<ts.BlockLike> = ArrayEdit.block(owner)
     if (block.isNone()) return items
     const update: SlotEditor = this.editor(list, bindings, seen)
     const removed: WeakMap<Sequence, RemovedElements> = new WeakMap()
@@ -555,7 +572,9 @@ export class CallTargets {
       (paths: MutableList<Sequence>, op: ts.Expression): void => {
         const changed: Sequence[] = paths.map((path: Sequence): Sequence => {
           const state: Sequence = path.slice()
-          const results: RemovedElements = new Map(removed.get(path))
+          const results: RemovedElements = new Map(
+            Expression.weakLookup(removed, path).getOr(new Map()),
+          )
           if (
             ts.isCallExpression(op) &&
             ts.isPropertyAccessExpression(op.expression) &&
@@ -585,9 +604,7 @@ export class CallTargets {
                 Option.Some(state),
               )
             } else {
-              const edit: Option<ArrayEdit> = Option.fromUndefined(
-                ArrayEdit.read(op, state.length, this.checker),
-              )
+              const edit: Option<ArrayEdit> = ArrayEdit.read(op, state.length, this.checker)
               if (edit.isSome()) results.set(op, this.cut(state, edit.value))
               const old: Option<Sequence> = Option.fromUndefined(this.liveArrays.get(list))
               this.liveArrays.set(list, state)
@@ -614,7 +631,13 @@ export class CallTargets {
             !paths.some(
               (other: Sequence): boolean =>
                 other.length === state.length &&
-                state.every((slot: readonly CallTarget[], i: number): boolean => slot === other[i]),
+                state.every(
+                  (slot: readonly CallTarget[], i: number): boolean =>
+                    Expression.item(other, i).mapOr(
+                      false,
+                      (item: readonly CallTarget[]): boolean => item === slot,
+                    ),
+                ),
             )
           )
             paths.push(state)
@@ -672,15 +695,13 @@ export class CallTargets {
       for (const [array, state] of initial) this.liveArrays.set(array, state.slice())
       this.liveArrays.set(list, path)
       try {
-        for (let i: number = 0; i < count; i++) {
+        for (let i: number = 0; i < count; i += 1) {
           for (const call of calls) {
             if (!ts.isPropertyAccessExpression(call.expression)) continue
             const array: ts.Expression = this.arrayIdentity(call.expression.expression)
             const state: Option<Sequence> = Option.fromUndefined(this.liveArrays.get(array))
             if (state.isNone()) continue
-            const change: Option<ArrayEdit> = Option.fromUndefined(
-              ArrayEdit.read(call, state.value.length, this.checker),
-            )
+            const change: Option<ArrayEdit> = ArrayEdit.read(call, state.value.length, this.checker)
             if (change.isSome())
               this.returnedElements.set(call, this.cut(state.value, change.value))
             this.editor(array, bindings, new Set())(state.value, call)
@@ -696,8 +717,8 @@ export class CallTargets {
 
   /** @fallback A hole that receives appended targets starts from no targets. */
   private append(state: Sequence, targets: readonly CallTarget[]): void {
-    for (let i: number = 0; i < state.length; i++)
-      state.splice(i, 1, [...(state[i] ?? []), ...targets])
+    for (let i: number = 0; i < state.length; i += 1)
+      state.splice(i, 1, [...Expression.item(state, i).getOr([]), ...targets])
   }
 
   private editor(list: ts.Expression, bindings: Bindings, seen: Visited): SlotEditor {
@@ -741,9 +762,7 @@ export class CallTargets {
       const filled: Option<ts.Expression> = Option.fromUndefined(op.arguments[0])
       if (op.expression.name.text === 'fill' && filled.isSome())
         this.append(state, read(filled.value))
-      const edit: Option<ArrayEdit> = Option.fromUndefined(
-        ArrayEdit.read(op, state.length, this.checker),
-      )
+      const edit: Option<ArrayEdit> = ArrayEdit.read(op, state.length, this.checker)
       if (edit.isSome()) {
         const inserted: CallTarget[][] = edit.value.inserted.flatMap(
           (arg: ts.Expression): CallTarget[][] => {
@@ -769,13 +788,18 @@ export class CallTargets {
       } else if (ts.isIfStatement(node)) {
         const result: Option<boolean> = test(node.expression)
         if (result.isSome()) {
-          const arm: Option<ts.Statement> = Option.fromUndefined(
-            result.value ? node.thenStatement : node.elseStatement,
-          )
+          const arm: Option<ts.Statement> = result.value
+            ? Option.Some(node.thenStatement)
+            : Option.fromUndefined(node.elseStatement)
           if (arm.isSome()) return visit(arm.value)
         }
-      } else if (ts.isExpressionStatement(node)) update(state, node.expression)
-      else if (ts.isExpression(node)) update(state, node)
+      } else if (ts.isExpressionStatement(node) || ts.isExpression(node)) {
+        const apply = (part: ts.Node): void => {
+          if (ts.isCallExpression(part) || ts.isBinaryExpression(part)) update(state, part)
+          ts.forEachChild(part, apply)
+        }
+        apply(ts.isExpressionStatement(node) ? node.expression : node)
+      }
       else if (
         ts.isReturnStatement(node) ||
         ts.isBreakStatement(node) ||
@@ -832,8 +856,8 @@ export class CallTargets {
     // append once it can only repeat targets already visited.
     const initial: number = slots.length
     const processed: Set<ts.FunctionLikeDeclaration> = new Set()
-    for (let i: number = 0; i < slots.length; i++) {
-      const group: CallTarget[] = slots[i] ?? []
+    for (let i: number = 0; i < slots.length; i += 1) {
+      const group: CallTarget[] = Expression.item(slots, i).getOr([])
       if (
         i >= initial &&
         group.every((item: CallTarget): boolean => processed.has(item.declaration))
@@ -882,9 +906,9 @@ export class CallTargets {
         if (ts.isIfStatement(part)) {
           const result: Option<boolean> = test(part.expression)
           if (result.isSome()) {
-            const branch: Option<ts.Statement> = Option.fromUndefined(
-              result.value ? part.thenStatement : part.elseStatement,
-            )
+            const branch: Option<ts.Statement> = result.value
+              ? Option.Some(part.thenStatement)
+              : Option.fromUndefined(part.elseStatement)
             return branch.isSome() ? execute(branch.value) : Flow.Next
           }
         }
@@ -920,8 +944,8 @@ export class CallTargets {
   private slots(items: readonly CallTarget[]): Sequence {
     const slots: Sequence = []
     for (const [i, item] of items.entries()) {
-      const index: number = item.elementIndex ?? i
-      const group: CallTarget[] = slots[index] ?? []
+      const index: number = Option.fromUndefined(item.elementIndex).getOr(i)
+      const group: CallTarget[] = Expression.item(slots, index).getOr([])
       group.push(item)
       slots[index] = group
     }
@@ -1010,19 +1034,23 @@ export class CallTargets {
             if (
               ts.isArrowFunction(callable) ||
               ts.isFunctionExpression(callable) ||
-              this.checker.getSymbolAtLocation(callable)?.valueDeclaration?.kind ===
-                ts.SyntaxKind.FunctionDeclaration
+              Expression.declaration(callable, this.checker).mapOr(
+                false,
+                (declaration: ts.Declaration): boolean =>
+                  declaration.kind === ts.SyntaxKind.FunctionDeclaration,
+              )
             )
               return true
           }
-          return ts.forEachChild(part, touches) === true
+          return Option.fromUndefined(ts.forEachChild(part, touches)).getOr(false)
         }
         if (!touches(statement.statement)) return Option.Some(input)
         if (ts.isForStatement(statement) && count.isSome()) {
           const declarations: Option<ts.Node> = Option.fromUndefined(statement.initializer)
           if (declarations.isSome() && ts.isVariableDeclarationList(declarations.value)) {
-            const counter: Option<ts.VariableDeclaration> = Option.fromUndefined(
-              declarations.value.declarations[0],
+            const counter: Option<ts.VariableDeclaration> = Expression.item(
+              declarations.value.declarations,
+              0,
             )
             const symbol: Option<ts.Symbol> = counter.flatMap(
               (item: ts.VariableDeclaration): Option<ts.Symbol> =>
@@ -1036,21 +1064,16 @@ export class CallTargets {
               .flatMap((value: ts.Expression): Option<number> => this.numberOf(value))
             const parts: readonly ts.Statement[] = this.bodyStatements(statement.statement)
             let current: MutableList<T> = input
-            for (let i: number = 0; i < count.value; i++) {
+            for (let i: number = 0; i < count.value; i += 1) {
               const stop: boolean = flow.atIndex(
-                symbol.toUndefined(),
+                symbol,
                 offset.getOr(0) + i,
                 (): boolean => {
                   for (const part of parts) {
                     const truth: Option<boolean> = ts.isIfStatement(part)
                       ? this.truthOf(part.expression)
                       : Option.None()
-                    const child: Option<ts.Statement> =
-                      ts.isIfStatement(part) && truth.isSome()
-                        ? Option.fromUndefined(
-                            truth.value ? part.thenStatement : part.elseStatement,
-                          )
-                        : Option.Some(part)
+                    const child: Option<ts.Statement> = FlowConditions.selected(part, truth)
                     if (child.isNone()) continue
                     if (ts.isBreakStatement(child.value)) return true
                     if (ts.isContinueStatement(child.value)) return false
@@ -1070,7 +1093,7 @@ export class CallTargets {
         if (state.isNone()) return count.isNone() ? Option.Some(input) : Option.None()
         if (count.isNone()) return Option.Some(merge(input, state.value))
         let current: Option<MutableList<T>> = state
-        for (let i: number = 1; i < count.value && current.isSome(); i++)
+        for (let i: number = 1; i < count.value && current.isSome(); i += 1)
           current = visit(statement.statement, current.value, true)
         return current
       }
@@ -1126,7 +1149,10 @@ export class CallTargets {
       const fn: Option<ts.Node> =
         ts.isArrowFunction(target) || ts.isFunctionExpression(target)
           ? Option.Some(target)
-          : Option.fromUndefined(this.checker.getResolvedSignature(op)?.declaration)
+          : Expression.signature(op, this.checker).flatMap(
+              (signature: ts.Signature): Option<ts.Node> =>
+                Option.fromUndefined(signature.declaration),
+            )
       if (fn.isNone() || !ts.isFunctionLike(fn.value)) return Option.Some(input)
       const callee: ts.SignatureDeclaration = fn.value
       const body: Option<ts.ConciseBody> = this.declaredBody(callee)
@@ -1138,9 +1164,7 @@ export class CallTargets {
         callee.getSourceFile() === start.getSourceFile()
       const entries: [ts.Symbol, ts.Expression][] = []
       for (const [i, arg] of op.arguments.entries()) {
-        const parameter: Option<ts.ParameterDeclaration> = Option.fromUndefined(
-          callee.parameters[i],
-        )
+        const parameter: Option<ts.ParameterDeclaration> = Expression.item(callee.parameters, i)
         if (parameter.isNone()) continue
         const value: ts.Expression = this.source(arg)
         const symbol: Option<ts.Symbol> = Option.fromUndefined(
@@ -1148,11 +1172,10 @@ export class CallTargets {
         )
         if (symbol.isSome()) entries.push([symbol.value, value])
       }
-      if (
-        !captured &&
-        !entries.some(([, value]: [ts.Symbol, ts.Expression]): boolean => value === start)
-      )
-        return Option.Some(input)
+      let supplies: boolean = captured
+      if (!supplies)
+        for (const entry of entries) if (entry[1] === start) supplies = true
+      if (!supplies) return Option.Some(input)
       active.add(callee)
       for (const [symbol, value] of entries) this.argumentsAtCall.set(symbol, value)
       let result: MutableList<T> = input
@@ -1176,7 +1199,7 @@ export class CallTargets {
     }
     const required: readonly Guard[] = flow.required(use, block)
     const read = (index: number): MutableList<T> => {
-      for (let i: number = index; i < required.length; i++) {
+      for (let i: number = index; i < required.length; i += 1) {
         const constraint: Option<Guard> = Option.fromUndefined(required[i])
         if (constraint.isNone()) continue
         const fact: Option<Fact> = this.factOf(constraint.value.condition)
@@ -1221,8 +1244,8 @@ export class CallTargets {
       )
     if (!ts.isCallExpression(list)) return this.initialElements(list, bindings, seen)
     const access: ts.LeftHandSideExpression = list.expression
-    const declaration: Option<ts.Node> = Option.fromUndefined(
-      this.checker.getResolvedSignature(list)?.declaration,
+    const declaration: Option<ts.Node> = Expression.signature(list, this.checker).flatMap(
+      (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
     )
     if (
       ts.isPropertyAccessExpression(access) &&
@@ -1233,7 +1256,10 @@ export class CallTargets {
       if (
         access.name.text === 'from' &&
         first.isSome() &&
-        this.checker.getTypeAtLocation(access.expression).getSymbol()?.name === 'ArrayConstructor'
+        Expression.typeSymbol(this.checker.getTypeAtLocation(access.expression)).mapOr(
+          false,
+          (symbol: ts.Symbol): boolean => symbol.name === 'ArrayConstructor',
+        )
       ) {
         const source: MutableList<Sequence> = this.sequences(first.value, bindings, nested)
         const transform: Option<ts.Expression> = Option.fromUndefined(list.arguments[1])
@@ -1327,11 +1353,10 @@ export class CallTargets {
         return item.isSome() ? [item.value] : []
       }
       if (['slice', 'splice', 'shift', 'pop'].includes(method)) {
-        const edit: Option<ArrayEdit> = Option.fromUndefined(
+        const edit: Option<ArrayEdit> =
           method === 'slice'
             ? ArrayEdit.slice(call, state.length, this.checker)
-            : ArrayEdit.read(call, state.length, this.checker),
-        )
+            : ArrayEdit.read(call, state.length, this.checker)
         return edit.isSome() ? this.cut(state, edit.value) : state
       }
       if (callback.isNone() || (method !== 'map' && method !== 'filter')) return []
@@ -1420,7 +1445,7 @@ export class CallTargets {
             continue
           result.push({ ...item.value, elementIndex: index })
         }
-        index++
+        index += 1
       }
     }
     return result
@@ -1495,11 +1520,13 @@ export class CallTargets {
     if (a.isSome() && b.isSome()) return Option.Some((a.value === b.value) === equality)
     const left: readonly CallTarget[] = this.resolve(test.left, bindings, new Set(seen))
     const right: readonly CallTarget[] = this.resolve(test.right, bindings, new Set(seen))
-    if (left.length !== 1 || right.length !== 1) return Option.None()
+    const leftHead: Option<CallTarget> = Expression.item(left, 0)
+    const rightHead: Option<CallTarget> = Expression.item(right, 0)
+    if (left.length !== 1 || right.length !== 1 || leftHead.isNone() || rightHead.isNone())
+      return Option.None()
     const same: boolean =
-      left[0]?.declaration === right[0]?.declaration &&
-      left[0]?.bindingSite === right[0]?.bindingSite &&
-      left[0]?.creation === right[0]?.creation
+      leftHead.value.declaration === rightHead.value.declaration &&
+      CallTargets.sameSite(leftHead.value, rightHead.value)
     return Option.Some(same === equality)
   }
 
@@ -1516,10 +1543,11 @@ export class CallTargets {
         (declaration: ts.Declaration): Option<readonly CallTarget[]> =>
           Option.fromUndefined(bindings.get(declaration)),
       )
-      if (bound.isSome()) return this.boundSequences.get(bound.value) ?? [this.slots(bound.value)]
-      const rest: Option<NonNullable<ReturnType<typeof ArrayEdit.rest>>> = Option.fromUndefined(
-        ArrayEdit.rest(list),
-      )
+      if (bound.isSome())
+        return Expression.weakLookup(this.boundSequences, bound.value).getOr([
+          this.slots(bound.value),
+        ])
+      const rest: Option<RestBinding> = ArrayEdit.rest(list)
       if (rest.isSome()) {
         const initializer: Option<ts.Expression> = Option.fromUndefined(
           rest.value.owner.initializer,
@@ -1563,8 +1591,8 @@ export class CallTargets {
   private arrayMethod(call: ts.CallExpression): boolean {
     const access: ts.LeftHandSideExpression = call.expression
     if (!ts.isPropertyAccessExpression(access)) return false
-    const signature: Option<ts.Node> = Option.fromUndefined(
-      this.checker.getResolvedSignature(call)?.declaration,
+    const signature: Option<ts.Node> = Expression.signature(call, this.checker).flatMap(
+      (resolved: ts.Signature): Option<ts.Node> => Option.fromUndefined(resolved.declaration),
     )
     const type: ts.Type = this.checker.getTypeAtLocation(access.expression)
     return (
@@ -1586,7 +1614,7 @@ export class CallTargets {
 
   /** @fallback The first occurrence of a key creates its identity. */
   private intern<K>(cache: IdentityCache<K>, key: K, literal: Identity['literal']): Identity {
-    const identity: Identity = cache.get(key) ?? { literal }
+    const identity: Identity = Expression.lookup(cache, key).getOr({ literal })
     cache.set(key, identity)
     return identity
   }
@@ -1607,9 +1635,11 @@ export class CallTargets {
     if (
       type.isNone() ||
       !['Map', 'Set'].includes(type.value.name) ||
-      type.value.declarations?.some((item: ts.Declaration): boolean =>
-        this.isLibraryDeclaration(item),
-      ) !== true
+      !Expression.declarations(type.value).mapOr(
+        false,
+        (declarations: readonly ts.Declaration[]): boolean =>
+          declarations.some((item: ts.Declaration): boolean => this.isLibraryDeclaration(item)),
+      )
     )
       return Option.None()
     const block: ts.Node = collection.parent.parent.parent.parent
@@ -1678,7 +1708,9 @@ export class CallTargets {
       this.checker.getTypeAtLocation(collection).getSymbol(),
     )
     const initial: KeyedEntry[] = []
-    const first: Option<ts.Expression> = Option.fromUndefined(collection.arguments?.[0])
+    const first: Option<ts.Expression> = Option.fromUndefined(collection.arguments).flatMap(
+      (args: readonly ts.Expression[]): Option<ts.Expression> => Expression.item(args, 0),
+    )
     const seed: Option<ts.Expression> = first.map(
       (value: ts.Expression): ts.Expression => this.signatures.value(value),
     )
@@ -1719,8 +1751,13 @@ export class CallTargets {
         // A definite write or deletion of the queried key supersedes all earlier candidates.
         if (equal.has(current)) state.splice(0)
         else
-          for (let i: number = state.length - 1; i >= 0; i--)
-            if (state[i]?.key === current) state.splice(i, 1)
+          for (let i: number = state.length - 1; i >= 0; i -= 1)
+            if (
+              Expression.item(state, i)
+                .map((entry: KeyedEntry): boolean => entry.key === current)
+                .getOr(false)
+            )
+              state.splice(i, 1)
         const position: number = previous < 0 ? state.length : previous
         const assigned: Option<ts.Expression> = Option.fromUndefined(op.arguments[1])
         if (name === 'set' && assigned.isSome())
@@ -1744,7 +1781,14 @@ export class CallTargets {
     seen: Visited,
   ): readonly CallTarget[] {
     const pattern: ts.BindingPattern = binding.parent
-    if (!ts.isArrayBindingPattern(pattern) || pattern.elements[1] !== binding) return []
+    if (
+      !ts.isArrayBindingPattern(pattern) ||
+      !Expression.item(pattern.elements, 1).mapOr(
+        false,
+        (element: ts.ArrayBindingElement): boolean => element === binding,
+      )
+    )
+      return []
     const iterable: ts.Expression = this.source(loop.expression)
     const receiver: ts.Expression =
       ts.isCallExpression(iterable) &&
@@ -1753,7 +1797,13 @@ export class CallTargets {
         ? iterable.expression.expression
         : iterable
     const map: ts.Expression = this.source(receiver)
-    if (!ts.isNewExpression(map) || this.checker.getTypeAtLocation(map).getSymbol()?.name !== 'Map')
+    if (
+      !ts.isNewExpression(map) ||
+      !Expression.typeSymbol(this.checker.getTypeAtLocation(map)).mapOr(
+        false,
+        (symbol: ts.Symbol): boolean => symbol.name === 'Map',
+      )
+    )
       return []
     const key: Option<ts.ArrayBindingElement> = Option.fromUndefined(pattern.elements[0])
     const identity = (value: ts.Expression): Identity => this.identify(value)
@@ -1777,10 +1827,14 @@ export class CallTargets {
           op !== ts.SyntaxKind.ExclamationEqualsEqualsToken
         )
           return Option.None()
-        const a: boolean =
-          this.checker.getSymbolAtLocation(condition.left)?.valueDeclaration === key.value
-        const b: boolean =
-          this.checker.getSymbolAtLocation(condition.right)?.valueDeclaration === key.value
+        const a: boolean = Expression.declaration(condition.left, this.checker).mapOr(
+          false,
+          (declaration: ts.Declaration): boolean => declaration === key.value,
+        )
+        const b: boolean = Expression.declaration(condition.right, this.checker).mapOr(
+          false,
+          (declaration: ts.Declaration): boolean => declaration === key.value,
+        )
         if (!a && !b) return Option.None()
         const other: Identity = identity(a ? condition.right : condition.left)
         if (other.literal.isNone() || entry.key.literal.isNone()) return Option.None()
@@ -1792,12 +1846,12 @@ export class CallTargets {
         if (!ts.isIfStatement(part)) continue
         const value: Option<boolean> = test(part.expression)
         if (value.isNone()) continue
-        const selected: Option<ts.Statement> = Option.fromUndefined(
-          value.value ? part.thenStatement : part.elseStatement,
-        )
+        const selected: Option<ts.Statement> = value.value
+          ? Option.Some(part.thenStatement)
+          : Option.fromUndefined(part.elseStatement)
         const action: Option<ts.Statement> =
           selected.isSome() && ts.isBlock(selected.value)
-            ? Option.fromUndefined(selected.value.statements.at(-1))
+            ? Expression.last(selected.value.statements)
             : selected
         if (action.isNone()) continue
         stop =
@@ -1865,11 +1919,16 @@ export class CallTargets {
     const source: ts.Expression = this.source(receiver)
     if (ts.isArrayLiteralExpression(source)) return true
     if (ts.isNewExpression(source))
-      return ['Map', 'Set'].includes(this.checker.getTypeAtLocation(source).getSymbol()?.name ?? '')
+      return ['Map', 'Set'].includes(
+        Expression.typeSymbol(this.checker.getTypeAtLocation(source)).mapOr(
+          '',
+          (symbol: ts.Symbol): string => symbol.name,
+        ),
+      )
     if (!ts.isCallExpression(source) || !ts.isPropertyAccessExpression(source.expression))
       return false
-    const declaration: Option<ts.Node> = Option.fromUndefined(
-      this.checker.getResolvedSignature(source)?.declaration,
+    const declaration: Option<ts.Node> = Expression.signature(source, this.checker).flatMap(
+      (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
     )
     return (
       declaration.isSome() &&
@@ -1893,24 +1952,26 @@ export class CallTargets {
   public iteration(
     call: ts.CallExpression,
     bindings: Bindings,
-  ): ReturnType<Option<readonly CallTarget[]>['toUndefined']> {
+  ): Option<readonly CallTarget[]> {
     const access: ts.LeftHandSideExpression = call.expression
-    if (!ts.isPropertyAccessExpression(access)) return
-    const signature: Option<ts.Node> = Option.fromUndefined(
-      this.checker.getResolvedSignature(call)?.declaration,
+    if (!ts.isPropertyAccessExpression(access)) return Option.None()
+    const signature: Option<ts.Node> = Expression.signature(call, this.checker).flatMap(
+      (resolved: ts.Signature): Option<ts.Node> => Option.fromUndefined(resolved.declaration),
     )
     if (
       signature.isNone() ||
       !this.program.isSourceFileDefaultLibrary(signature.value.getSourceFile())
     )
-      return
+      return Option.None()
     const type: ts.Type = this.checker.getTypeAtLocation(access.expression)
     const method: string = access.name.text
-    const owner: Option<string> = Option.fromUndefined(type.getSymbol()?.name)
+    const owner: Option<string> = Expression.typeSymbol(type).map(
+      (symbol: ts.Symbol): string => symbol.name,
+    )
     const keyed: boolean =
       owner.isSome() && ['Map', 'Set', 'WeakMap', 'WeakSet'].includes(owner.value)
-    if (keyed && ['set', 'add', 'has', 'get', 'delete'].includes(method)) return []
-    if (keyed ? method !== 'forEach' : !this.arrayMethod(call)) return
+    if (keyed && ['set', 'add', 'has', 'get', 'delete'].includes(method)) return Option.Some([])
+    if (keyed ? method !== 'forEach' : !this.arrayMethod(call)) return Option.None()
     if (
       [
         'push',
@@ -1924,7 +1985,7 @@ export class CallTargets {
         'with',
       ].includes(method)
     )
-      return []
+      return Option.Some([])
     if (
       ![
         'forEach',
@@ -1939,10 +2000,10 @@ export class CallTargets {
         'findLastIndex',
       ].includes(method)
     )
-      return
+      return Option.None()
     const callback: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
-    if (callback.isNone()) return
-    if (!keyed && !this.holdsCallables(type)) return
+    if (callback.isNone()) return Option.None()
+    if (!keyed && !this.holdsCallables(type)) return Option.None()
     const paths: MutableList<Sequence> = this.sequences(access.expression, bindings, new Set())
     if (
       !paths.some((state: Sequence): boolean =>
@@ -1950,8 +2011,8 @@ export class CallTargets {
       ) &&
       !this.knownCollection(access.expression)
     )
-      return
-    return paths.flatMap((state: Sequence): CallTarget[] =>
+      return Option.None()
+    return Option.Some(paths.flatMap((state: Sequence): CallTarget[] =>
       this.traverse(
         method,
         callback.value,
@@ -1960,7 +2021,7 @@ export class CallTargets {
         access.expression,
         Option.None(),
       ).map((step: TraversalStep): CallTarget => step.target),
-    )
+    ))
   }
 
   /**
@@ -1995,7 +2056,7 @@ export class CallTargets {
       const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
       const last: Option<ts.Node> =
         body.isSome() && ts.isBlock(body.value)
-          ? Option.fromUndefined(body.value.statements.at(-1))
+          ? Expression.last(body.value.statements)
           : body
       const predicate: Option<ts.Node> =
         last.isSome() && ts.isReturnStatement(last.value)
@@ -2021,7 +2082,7 @@ export class CallTargets {
       const slots: Sequence = this.slots(elements)
       const limit: number = slots.length
       const update: SlotEditor = this.editor(list, bindings, new Set([list]))
-      for (let cursor: number = 0; cursor < limit; cursor++) {
+      for (let cursor: number = 0; cursor < limit; cursor += 1) {
         const position: number = reverse ? limit - 1 - cursor : cursor
         const group: Option<CallTarget[]> = Option.fromUndefined(slots[position])
         if (group.isNone() || group.value.length === 0) continue
@@ -2029,7 +2090,9 @@ export class CallTargets {
         for (const element of group.value) {
           const scope: Map<ts.Declaration, readonly CallTarget[]> = new Map(target.bindings)
           if (parameter.isSome()) scope.set(parameter.value, [element])
-          const key: NonNullable<CallTarget['entryKey']> = element.entryKey ?? position
+          const key: NonNullable<CallTarget['entryKey']> = Option.fromUndefined(
+            element.entryKey,
+          ).getOr(position)
           const test = (expression: ts.Expression): ReturnType<NonNullable<CallTarget['test']>> =>
             this.matches(expression, scope, new Set(), index, key, parameter, Option.None())
           const result: Option<boolean> =
@@ -2055,7 +2118,9 @@ export class CallTargets {
     seen: Visited,
   ): readonly CallTarget[] {
     const found: Option<ts.Declaration> = Option.fromUndefined(
-      this.checker.getShorthandAssignmentValueSymbol(property)?.valueDeclaration,
+      this.checker.getShorthandAssignmentValueSymbol(property),
+    ).flatMap(
+      (symbol: ts.Symbol): Option<ts.Declaration> => Option.fromUndefined(symbol.valueDeclaration),
     )
     if (found.isNone()) return []
     const local: ts.Declaration = found.value
@@ -2064,7 +2129,7 @@ export class CallTargets {
       if (initializer.isSome()) return this.resolve(initializer.value, bindings, new Set(seen))
     }
     if (ts.isFunctionDeclaration(local)) return [{ declaration: local, bindings }]
-    return bindings.get(local) ?? []
+    return Expression.lookup(bindings, local).getOr([])
   }
 
   /** @fallback A construction without an argument list passes no arguments. */
@@ -2074,15 +2139,18 @@ export class CallTargets {
       return caller
     const bindings: Bindings = new Map()
     if (!ts.isNewExpression(value)) return bindings
-    const signature: Option<ts.Node> = Option.fromUndefined(
-      this.checker.getResolvedSignature(value)?.declaration,
+    const signature: Option<ts.Node> = Expression.signature(value, this.checker).flatMap(
+      (resolved: ts.Signature): Option<ts.Node> => Option.fromUndefined(resolved.declaration),
     )
     if (signature.isNone() || !ts.isConstructorDeclaration(signature.value)) return bindings
     const declaration: Option<ts.FunctionLikeDeclaration> = this.implementationOf(signature.value)
     if (declaration.isNone()) return bindings
     return this.bind(
       { declaration: declaration.value, bindings },
-      value.arguments ?? [],
+      Option.fromUndefined(value.arguments).mapOr(
+        [],
+        (args: ts.NodeArray<ts.Expression>): readonly ts.Expression[] => args,
+      ),
       caller,
       new Set([value]),
     )
@@ -2156,7 +2224,12 @@ export class CallTargets {
         const index: Option<number> = this.numberOf(value.argumentExpression)
         return index.isNone()
           ? elements
-          : elements.filter((item: CallTarget): boolean => item.elementIndex === index.value)
+          : elements.filter((item: CallTarget): boolean =>
+              Option.fromUndefined(item.elementIndex).mapOr(
+                false,
+                (position: number): boolean => position === index.value,
+              ),
+            )
       }
     }
     if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value)) {
@@ -2201,7 +2274,10 @@ export class CallTargets {
           const source: Option<ts.Expression> = Option.fromUndefined(owner.initializer)
           if (source.isSome()) {
             const receiver: ts.Expression = this.signatures.value(source.value)
-            const name: ts.Node = declaration.propertyName ?? declaration.name
+            const name: ts.Node = Option.fromUndefined(declaration.propertyName).mapOr(
+              declaration.name,
+              (property: ts.PropertyName): ts.Node => property,
+            )
             let key: Option<string> = Option.None()
             if (ts.isArrayBindingPattern(pattern))
               key = Option.Some(String(pattern.elements.indexOf(declaration)))
@@ -2217,7 +2293,7 @@ export class CallTargets {
                   seen,
                 )
               const members: readonly ts.Declaration[] = this.signatures.declarations(
-                this.checker.getTypeAtLocation(receiver).getProperty(key.value),
+                Expression.property(this.checker.getTypeAtLocation(receiver), key.value),
               )
               const targets: CallTarget[] = this.memberTargets(
                 value,
@@ -2274,6 +2350,82 @@ export class CallTargets {
     return targets
   }
 
+  public boxedFactory(call: ts.CallExpression): boolean {
+    const name: Option<string> = Expression.boxedName(call, this.checker)
+    return (
+      name.isSome() &&
+      ['fromUndefined', 'fromNullable', 'getOr', 'get', 'isSome', 'isNone'].includes(name.value)
+    )
+  }
+
+  public optionTap(
+    call: ts.CallExpression,
+    bindings: Bindings,
+    seen: Visited = new Set<ts.Expression>(),
+  ): Option<OptionTap> {
+    if (Expression.boxedName(call, this.checker).getOr('') !== 'tapSome') return Option.None()
+    if (!ts.isPropertyAccessExpression(call.expression)) return Option.None()
+    const payload: Option<ts.Expression> = this.optionSource(
+      call.expression.expression,
+      bindings,
+      seen,
+    )
+    const callback: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
+    if (payload.isNone() || callback.isNone()) return Option.None()
+    return Option.Some({ payload: payload.value, callback: callback.value })
+  }
+
+  private boxedResult(
+    call: ts.CallExpression,
+    bindings: Bindings,
+    seen: Visited,
+  ): Option<readonly CallTarget[]> {
+    const name: Option<string> = Expression.boxedName(call, this.checker)
+    if (name.isNone()) return Option.None()
+    if (name.value === 'fromUndefined' || name.value === 'fromNullable') {
+      const argument: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
+      return Option.Some(argument.isSome() ? this.resolve(argument.value, bindings, seen) : [])
+    }
+    if (!ts.isPropertyAccessExpression(call.expression)) return Option.None()
+    const payload: Option<ts.Expression> = this.optionSource(
+      call.expression.expression,
+      bindings,
+      seen,
+    )
+    if (payload.isNone()) return Option.None()
+    if (name.value === 'get') return Option.Some(this.resolve(payload.value, bindings, seen))
+    if (name.value === 'getOr') {
+      const fallback: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
+      return Option.Some([
+        ...this.resolve(payload.value, bindings, seen),
+        ...(fallback.isSome() ? this.resolve(fallback.value, bindings, seen) : []),
+      ])
+    }
+    return Option.None()
+  }
+
+  private optionSource(
+    expression: ts.Expression,
+    bindings: Bindings,
+    seen: Visited,
+  ): Option<ts.Expression> {
+    const value: ts.Expression = Expression.memberExpression(expression)
+    if (seen.has(value)) return Option.None()
+    if (ts.isCallExpression(value)) {
+      const name: Option<string> = Expression.boxedName(value, this.checker)
+      if (name.isSome() && (name.value === 'fromUndefined' || name.value === 'fromNullable'))
+        return Option.fromUndefined(value.arguments[0])
+    }
+    if (!ts.isIdentifier(value)) return Option.None()
+    const found: Option<ts.Declaration> = this.declarationOf(value)
+    if (found.isNone() || !ts.isVariableDeclaration(found.value)) return Option.None()
+    const initial: Option<ts.Expression> = Option.fromUndefined(found.value.initializer)
+    if (initial.isNone()) return Option.None()
+    const next: Visited = new Set(seen)
+    next.add(value)
+    return this.optionSource(initial.value, bindings, next)
+  }
+
   /** @fallback A result without a binding site is allocated by its declaration. */
   private callResult(
     value: ts.CallExpression,
@@ -2282,6 +2434,8 @@ export class CallTargets {
   ): readonly CallTarget[] {
     const storedResult: Option<Sequence> = Option.fromUndefined(this.returnedElements.get(value))
     if (storedResult.isSome()) return storedResult.value.flat()
+    const boxed: Option<readonly CallTarget[]> = this.boxedResult(value, bindings, seen)
+    if (boxed.isSome()) return boxed.value
     if (
       ts.isPropertyAccessExpression(value.expression) &&
       ['pop', 'shift', 'at', 'find', 'findLast'].includes(value.expression.name.text) &&
@@ -2317,7 +2471,10 @@ export class CallTargets {
           ),
       )
       for (const item of returned) {
-        const allocation: ts.Node = item.bindingSite ?? item.declaration
+        const allocation: ts.Node = Option.fromUndefined(item.bindingSite).mapOr(
+          item.declaration,
+          (site: ts.CallExpression): ts.Node => site,
+        )
         const local: boolean =
           allocation.getSourceFile() === body.value.getSourceFile() &&
           body.value.pos <= allocation.pos &&
@@ -2339,8 +2496,8 @@ export class CallTargets {
     const results: CallTarget[] = []
     const scope: Bindings = this.receiverBindings(receiver, bindings)
     for (const member of members) {
-      const bound: Option<readonly CallTarget[]> = Option.fromUndefined(
-        scope.get(member) ?? bindings.get(member),
+      const bound: Option<readonly CallTarget[]> = Expression.lookup(scope, member).orElse(
+        Expression.lookup(bindings, member),
       )
       if (bound.isSome()) results.push(...bound.value)
       else if (ts.isPropertyDeclaration(member)) {
@@ -2409,5 +2566,21 @@ export class CallTargets {
       branch(0)
     }
     visit(body)
+  }
+
+  private static sameSite(left: CallTarget, right: CallTarget): boolean {
+    const leftSite: Option<ts.CallExpression> = Option.fromUndefined(left.bindingSite)
+    const rightSite: Option<ts.CallExpression> = Option.fromUndefined(right.bindingSite)
+    const leftCreation: Option<ts.CallExpression> = Option.fromUndefined(left.creation)
+    const rightCreation: Option<ts.CallExpression> = Option.fromUndefined(right.creation)
+    const sameBinding: boolean =
+      (leftSite.isNone() && rightSite.isNone()) ||
+      (leftSite.isSome() && rightSite.isSome() && leftSite.value === rightSite.value)
+    const sameCreation: boolean =
+      (leftCreation.isNone() && rightCreation.isNone()) ||
+      (leftCreation.isSome() &&
+        rightCreation.isSome() &&
+        leftCreation.value === rightCreation.value)
+    return sameBinding && sameCreation
   }
 }

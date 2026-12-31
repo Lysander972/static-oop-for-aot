@@ -16,6 +16,14 @@ export class AccessRules {
     'getOwnPropertyDescriptors',
     'getOwnPropertyNames',
     'getOwnPropertySymbols',
+    'fromEntries',
+    'seal',
+    'freeze',
+    'preventExtensions',
+    'isSealed',
+    'isFrozen',
+    'isExtensible',
+    'groupBy',
   ])
 
   public static listSubscripts(
@@ -30,12 +38,20 @@ export class AccessRules {
         if (node.elements.some(ts.isOmittedExpression))
           report(node.getStart(source), '数组字面量不能跳过元素。')
       }
+      const args: Option<ts.NodeArray<ts.Expression>> = ts.isNewExpression(node)
+        ? Option.fromUndefined(node.arguments)
+        : Option.None()
       if (
         ts.isNewExpression(node) &&
-        node.arguments?.length === 1 &&
-        checker.getTypeAtLocation(node.expression).getSymbol()?.name === 'ArrayConstructor'
+        args.mapOr(false, (items: ts.NodeArray<ts.Expression>): boolean => items.length === 1) &&
+        Expression.typeSymbol(checker.getTypeAtLocation(node.expression)).mapOr(
+          false,
+          (symbol: ts.Symbol): boolean => symbol.name === 'ArrayConstructor',
+        )
       ) {
-        const size: Option<ts.Expression> = Option.fromUndefined(node.arguments[0])
+        const size: Option<ts.Expression> = args.flatMap(
+          (items: ts.NodeArray<ts.Expression>): Option<ts.Expression> => Expression.item(items, 0),
+        )
         if (
           size.isSome() &&
           AccessRules.isNumericIndex(checker.getTypeAtLocation(size.value), checker)
@@ -84,7 +100,7 @@ export class AccessRules {
     'BigUint64Array',
   ])
 
-  private static isList(type: ts.Type, program: ts.Program): boolean {
+  public static isList(type: ts.Type, program: ts.Program): boolean {
     const checker: ts.TypeChecker = program.getTypeChecker()
     const constraint: Option<ts.Type> = Option.fromUndefined(checker.getBaseConstraintOfType(type))
     if (constraint.isSome() && constraint.value !== type)
@@ -98,9 +114,13 @@ export class AccessRules {
     if (symbol.isNone()) return false
     if (
       AccessRules.binaryLists.has(symbol.value.name) &&
-      symbol.value.declarations?.some((node: ts.Declaration): boolean =>
-        program.isSourceFileDefaultLibrary(node.getSourceFile()),
-      ) === true
+      Expression.declarations(symbol.value).mapOr(
+        false,
+        (declarations: readonly ts.Declaration[]): boolean =>
+          declarations.some((node: ts.Declaration): boolean =>
+            program.isSourceFileDefaultLibrary(node.getSourceFile()),
+          ),
+      )
     )
       return true
     const declared: ts.Type = checker.getDeclaredTypeOfSymbol(symbol.value)
@@ -153,7 +173,8 @@ export class AccessRules {
       const initial: Option<ts.Expression> = ts.isVariableDeclaration(binding)
         ? Option.fromUndefined(binding.initializer)
         : Option.None()
-      const name: ts.Node = node.propertyName ?? node.name
+      const property: Option<ts.PropertyName> = Option.fromUndefined(node.propertyName)
+      const name: ts.Node = property.isSome() ? property.value : node.name
       return (
         (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) &&
         AccessRules.objectReflection.has(name.text) &&
@@ -164,15 +185,18 @@ export class AccessRules {
     // Decorator factories are already checked by import identity on the decorator.
     // Inspecting the factory type here asks TypeScript to serialize an invalid decorator signature.
     if ((ts.isCallExpression(node) && !ts.isDecorator(node.parent)) || ts.isNewExpression(node)) {
+      if (AccessRules.isObjectConstructor(node.expression, getChecker(sourceFile))) return true
       const owner: Option<ts.Symbol> = Option.fromUndefined(
         getChecker(sourceFile).getTypeAtLocation(node.expression).getSymbol(),
       )
       if (
         owner.isSome() &&
         owner.value.name === 'FunctionConstructor' &&
-        owner.value.declarations?.some(
-          (d: ts.Declaration): boolean => d.getSourceFile().isDeclarationFile,
-        ) === true
+        Expression.declarations(owner.value).mapOr(
+          false,
+          (declarations: readonly ts.Declaration[]): boolean =>
+            declarations.some((d: ts.Declaration): boolean => d.getSourceFile().isDeclarationFile),
+        )
       )
         return true
     }
@@ -220,7 +244,11 @@ export class AccessRules {
         ts.isImportDeclaration(statement) &&
         ts.isStringLiteral(statement.moduleSpecifier) &&
         statement.moduleSpecifier.text === '@eslint-community/eslint-utils' &&
-        Option.fromUndefined(statement.importClause?.namedBindings)
+        Option.fromUndefined(statement.importClause)
+          .flatMap(
+            (clause: ts.ImportClause): Option<ts.NamedImportBindings> =>
+              Option.fromUndefined(clause.namedBindings),
+          )
           .map(
             (bindings: ts.NamedImportBindings): boolean =>
               ts.isNamedImports(bindings) &&

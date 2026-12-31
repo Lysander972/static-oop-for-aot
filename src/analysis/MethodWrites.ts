@@ -19,7 +19,7 @@ interface WriteSource {
 interface Invocation {
   readonly callee: ts.Expression
   readonly args: readonly ts.Expression[]
-  readonly spread: ts.VariableDeclaration['initializer']
+  readonly spread: Option<ts.Expression>
 }
 
 /** Distinguish method declarations from writable data, including function-valued fields. */
@@ -69,7 +69,10 @@ export class MethodWrites {
       ts.isParameter(parent) ||
       ts.isPropertyAssignment(parent)
     )
-      return parent.initializer === node
+      return Option.fromUndefined(parent.initializer).mapOr(
+        false,
+        (initial: ts.Expression): boolean => initial === node,
+      )
     if (ts.isBinaryExpression(parent))
       return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node
     if (ts.isCallExpression(parent) || ts.isNewExpression(parent))
@@ -107,13 +110,17 @@ export class MethodWrites {
   ): boolean {
     return (
       MethodWrites.isMethod(field) ||
-      (field.declarations?.some(
-        (d: ts.Declaration): boolean =>
-          ts.isPropertySignature(d) ||
-          ts.isPropertyDeclaration(d) ||
-          ts.isParameter(d) ||
-          ts.isGetAccessorDeclaration(d),
-      ) === true &&
+      (Expression.declarations(field).mapOr(
+        false,
+        (declarations: readonly ts.Declaration[]): boolean =>
+          declarations.some(
+            (d: ts.Declaration): boolean =>
+              ts.isPropertySignature(d) ||
+              ts.isPropertyDeclaration(d) ||
+              ts.isParameter(d) ||
+              ts.isGetAccessorDeclaration(d),
+          ),
+      ) &&
         checker.getTypeOfSymbolAtLocation(field, site).getNonNullableType().getCallSignatures()
           .length > 0 &&
         isPropertyReadonlyInType(owner, field.escapedName, checker))
@@ -137,7 +144,7 @@ export class MethodWrites {
           !checker.isTypeAssignableTo(value, type)
         )
           continue
-        const seen: Set<ts.Type> = visited.get(value) ?? new Set<ts.Type>()
+        const seen: Set<ts.Type> = Expression.lookup(visited, value).getOr(new Set<ts.Type>())
         if (seen.has(type)) continue
         seen.add(type)
         visited.set(value, seen)
@@ -156,7 +163,7 @@ export class MethodWrites {
               if (exposes(from.getReturnType(), to.getReturnType())) return true
               // A caller supplies arguments in the opposite direction to the return value.
               for (const [index, param] of from.parameters.entries()) {
-                const input: Option<ts.Symbol> = Option.fromUndefined(to.parameters[index])
+                const input: Option<ts.Symbol> = Expression.item(to.parameters, index)
                 if (
                   input.isSome() &&
                   exposes(
@@ -178,7 +185,7 @@ export class MethodWrites {
           const right: readonly ts.Type[] = checker.getTypeArguments(type)
           if (
             left.some((arg: ts.Type, i: number): boolean => {
-              const destination: Option<ts.Type> = Option.fromUndefined(right[i])
+              const destination: Option<ts.Type> = Expression.item(right, i)
               return destination.isSome() && exposes(arg, destination.value)
             })
           )
@@ -186,20 +193,20 @@ export class MethodWrites {
         }
         for (const field of type.getProperties()) {
           if (
-            field.declarations?.some(
-              (d: ts.Declaration): boolean =>
-                ts.isPropertyDeclaration(d) ||
-                ts.isPropertySignature(d) ||
-                ts.isGetAccessorDeclaration(d) ||
-                ts.isMethodSignature(d) ||
-                ts.isMethodDeclaration(d),
-            ) !== true
+            !MethodWrites.declared(field, (d: ts.Declaration): boolean =>
+              ts.isPropertyDeclaration(d) ||
+              ts.isPropertySignature(d) ||
+              ts.isGetAccessorDeclaration(d) ||
+              ts.isMethodSignature(d) ||
+              ts.isMethodDeclaration(d),
+            )
           )
             continue
-          const original: Option<ts.Symbol> = Option.fromUndefined(value.getProperty(field.name))
+          const original: Option<ts.Symbol> = Expression.property(value, field.name)
           if (original.isNone()) continue
           if (
-            field.declarations.some(
+            MethodWrites.declared(
+              field,
               (d: ts.Declaration): boolean =>
                 ts.isPropertyDeclaration(d) || ts.isPropertySignature(d),
             ) &&
@@ -210,10 +217,14 @@ export class MethodWrites {
           if (
             original.value !== field &&
             !ts.isObjectLiteralExpression(site) &&
-            !field.declarations.some(
-              (d: ts.Declaration): boolean =>
-                d.getSourceFile().isDeclarationFile &&
-                (ts.isMethodDeclaration(d) || ts.isMethodSignature(d)),
+            !Expression.declarations(field).mapOr(
+              false,
+              (declarations: readonly ts.Declaration[]): boolean =>
+                declarations.some(
+                  (d: ts.Declaration): boolean =>
+                    d.getSourceFile().isDeclarationFile &&
+                    (ts.isMethodDeclaration(d) || ts.isMethodSignature(d)),
+                ),
             ) &&
             exposes(
               checker.getTypeOfSymbolAtLocation(original.value, site),
@@ -230,13 +241,13 @@ export class MethodWrites {
   // Declaration-only collections publish their element types through type arguments.
   // Following all their methods recursively instantiates fresh iterator and callback types.
   private static libraryContainer(type: ts.TypeReference): boolean {
-    return (
-      type.target
-        .getSymbol()
-        ?.declarations?.some(
-          (d: ts.Declaration): boolean => d.getSourceFile().isDeclarationFile,
-        ) === true
-    )
+    return Expression.typeSymbol(type.target)
+      .flatMap(Expression.declarations)
+      .mapOr(
+        false,
+        (declarations: readonly ts.Declaration[]): boolean =>
+          declarations.some((d: ts.Declaration): boolean => d.getSourceFile().isDeclarationFile),
+      )
   }
 
   private static target(input: ts.Expression, checker: () => ts.TypeChecker): boolean {
@@ -274,19 +285,21 @@ export class MethodWrites {
   }
 
   private static isMethod(this: void, symbol: ts.Symbol): boolean {
-    return (
-      symbol.declarations?.some(
-        (declaration: ts.Declaration): boolean =>
-          ts.isMethodSignature(declaration) ||
-          (ts.isMethodDeclaration(declaration) && ts.isClassLike(declaration.parent)),
-      ) === true
+    return Expression.declarations(symbol).mapOr(
+      false,
+      (declarations: readonly ts.Declaration[]): boolean =>
+        declarations.some(
+          (declaration: ts.Declaration): boolean =>
+            ts.isMethodSignature(declaration) ||
+            (ts.isMethodDeclaration(declaration) && ts.isClassLike(declaration.parent)),
+        ),
     )
   }
 
   private static method(owner: ts.Type, name: string): boolean {
     if (owner.isUnionOrIntersection())
       return owner.types.some((type: ts.Type): boolean => MethodWrites.method(type, name))
-    const member: Option<ts.Symbol> = Option.fromUndefined(owner.getProperty(name))
+    const member: Option<ts.Symbol> = Expression.property(owner, name)
     return member.isSome() && MethodWrites.isMethod(member.value)
   }
 
@@ -298,36 +311,44 @@ export class MethodWrites {
       : MethodWrites.forwarded(node, node.arguments, checker, new Set()) ||
         MethodWrites.iteratedWrite(node, checker)
     if (!invalid) return false
-    const closure: ts.Signature['declaration'] = ts.findAncestor(node, ts.isFunctionLike)
+    const closure: Option<ts.Node> = Option.fromUndefined(ts.findAncestor(node, ts.isFunctionLike))
     if (
-      typeof closure === 'undefined' ||
-      !(ts.isArrowFunction(closure) || ts.isFunctionExpression(closure)) ||
-      !ts.isVariableDeclaration(closure.parent)
+      closure.isNone() ||
+      !(ts.isArrowFunction(closure.value) || ts.isFunctionExpression(closure.value)) ||
+      !ts.isVariableDeclaration(closure.value.parent)
     )
       return true
-    const variable: ts.VariableDeclaration = closure.parent
-    const owner: ts.Signature['declaration'] = ts.findAncestor(variable, ts.isFunctionLike)
-    if (typeof owner === 'undefined' || !isFunctionLikeDeclaration(owner)) return true
-    const body: Option<ts.ConciseBody> = Option.fromUndefined(owner.body)
+    const variable: ts.VariableDeclaration = closure.value.parent
+    const owner: Option<ts.Node> = Option.fromUndefined(
+      ts.findAncestor(variable, ts.isFunctionLike),
+    )
+    if (owner.isNone() || !isFunctionLikeDeclaration(owner.value)) return true
+    const body: Option<ts.ConciseBody> = Option.fromUndefined(owner.value.body)
     if (body.isNone()) return true
     const aliases: Set<ts.Declaration> = new Set<ts.Declaration>([variable])
-    const used = (part: ts.Node): ReturnType<typeof ts.forEachChild<true>> => {
-      if (part === variable) return
+    const used = (part: ts.Node): boolean => {
+      if (part === variable) return false
       if (ts.isIdentifier(part)) {
-        const local: Option<ts.Declaration> = Option.fromUndefined(
-          checker.getSymbolAtLocation(part)?.valueDeclaration,
-        )
+        const local: Option<ts.Declaration> = Expression.declaration(part, checker)
         if (local.isSome() && aliases.has(local.value)) {
-          if (ts.isVariableDeclaration(part.parent) && part.parent.initializer === part) {
+          if (
+            ts.isVariableDeclaration(part.parent) &&
+            Option.fromUndefined(part.parent.initializer).mapOr(
+              false,
+              (initial: ts.Expression): boolean => initial === part,
+            )
+          ) {
             aliases.add(part.parent)
-            return
+            return false
           }
           if (!ts.isVoidExpression(part.parent) && !ts.isTypeOfExpression(part.parent)) return true
         }
       }
-      return ts.forEachChild(part, used)
+      return Option.fromUndefined(
+        ts.forEachChild(part, (child: ts.Node): boolean => used(child)),
+      ).getOr(false)
     }
-    return used(body.value) === true
+    return used(body.value)
   }
 
   private static iteratedWrite(node: ts.CallExpression, checker: ts.TypeChecker): boolean {
@@ -343,15 +364,16 @@ export class MethodWrites {
     if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false
     const parameter: Option<ts.ParameterDeclaration> = Option.fromUndefined(fn.parameters[0])
     if (parameter.isNone()) return false
-    const visit = (part: ts.Node): ReturnType<typeof ts.forEachChild<true>> => {
-      if (ts.isFunctionLike(part)) return
+    const visit = (part: ts.Node): boolean => {
+      if (ts.isFunctionLike(part)) return false
       if (
         ts.isCallExpression(part) &&
-        checker.getSymbolAtLocation(part.expression)?.valueDeclaration === parameter.value
+        Expression.declaration(part.expression, checker).mapOr(
+          false,
+          (found: ts.Declaration): boolean => found === parameter.value,
+        )
       ) {
-        for (const element of Option.fromUndefined(
-          StoredOperations.read(access.expression, node, checker),
-        ).getOr([])) {
+        for (const element of StoredOperations.read(access.expression, node, checker).getOr([])) {
           const source: ts.Expression = Expression.constant(element, checker)
           if (
             ts.isCallExpression(source) &&
@@ -360,19 +382,21 @@ export class MethodWrites {
             return true
           if (
             MethodWrites.isAssign(element, checker, new Set()) &&
-            MethodWrites.patch(part.arguments, undefined, checker)
+            MethodWrites.patch(part.arguments, Option.None(), checker)
           )
             return true
         }
       }
-      return ts.forEachChild(part, visit)
+      return Option.fromUndefined(
+        ts.forEachChild(part, (child: ts.Node): boolean => visit(child)),
+      ).getOr(false)
     }
-    return visit(fn.body) === true
+    return visit(fn.body)
   }
 
   private static invocation(node: ts.CallExpression, checker: ts.TypeChecker): Invocation {
     let args: readonly ts.Expression[] = node.arguments
-    let spread: ts.VariableDeclaration['initializer']
+    let spread: Option<ts.Expression> = Option.None()
     let callee: ts.Expression = Expression.constant(node.expression, checker)
     if (
       ts.isPropertyAccessExpression(callee) &&
@@ -380,9 +404,9 @@ export class MethodWrites {
       checker.getTypeAtLocation(callee.expression).getNonNullableType().getCallSignatures()
         .length !== 0
     ) {
-      const list: Option<ts.Expression> = Option.fromUndefined(args[1])
+      const list: Option<ts.Expression> = Expression.item(args, 1)
       if (callee.name.text === 'apply') {
-        spread = list.toUndefined()
+        spread = list
         args = []
       } else args = args.slice(1)
       callee = Expression.constant(callee.expression, checker)
@@ -425,42 +449,36 @@ export class MethodWrites {
       active.delete(callee)
       return invalid
     }
-    const declaration: ts.Signature['declaration'] =
+    const found: Option<ts.Node> =
       ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)
-        ? callee
-        : checker.getResolvedSignature(call)?.declaration
-    if (
-      typeof declaration === 'undefined' ||
-      !isFunctionLikeDeclaration(declaration) ||
-      active.has(declaration)
-    )
+        ? Option.Some(callee)
+        : Expression.signature(call, checker).flatMap(
+            (signature: ts.Signature): Option<ts.Node> =>
+              Option.fromUndefined(signature.declaration),
+          )
+    if (found.isNone() || !isFunctionLikeDeclaration(found.value) || active.has(found.value))
       return false
+    const declaration: ts.FunctionLikeDeclaration = found.value
     const body: Option<ts.ConciseBody> = Option.fromUndefined(declaration.body)
     if (body.isNone()) return false
     const params: ts.ParameterDeclaration[] = declaration.parameters.filter(
       (p: ts.ParameterDeclaration): boolean => !ts.isIdentifier(p.name) || p.name.text !== 'this',
     )
     const supplied: Map<ts.Node, ts.Expression> = new Map(outer)
-    const property = (
-      object: ts.Expression,
-      key: string,
-    ): ts.VariableDeclaration['initializer'] => {
+    const property = (object: ts.Expression, key: string): Option<ts.Expression> => {
       const owner: ts.Expression = Expression.constant(object, checker)
-      const field: Option<ts.Declaration> = Option.fromUndefined(
-        checker.getTypeAtLocation(owner).getProperty(key)?.valueDeclaration,
-      )
+      const field: Option<ts.Declaration> = MethodWrites.fieldDeclaration(owner, key, checker)
       if (
         field.isSome() &&
         (ts.isPropertyAssignment(field.value) || ts.isPropertyDeclaration(field.value))
       )
-        return field.value.initializer
+        return Option.fromUndefined(field.value.initializer)
       if (field.isSome() && ts.isShorthandPropertyAssignment(field.value)) {
-        const source: Option<ts.Declaration> = Option.fromUndefined(
-          checker.getShorthandAssignmentValueSymbol(field.value)?.valueDeclaration,
-        )
+        const source: Option<ts.Declaration> = MethodWrites.shorthandDeclaration(field.value, checker)
         if (source.isSome() && ts.isVariableDeclaration(source.value))
-          return source.value.initializer
+          return Option.fromUndefined(source.value.initializer)
       }
+      return Option.None()
     }
     const unpack = (pattern: ts.ObjectBindingPattern, object: ts.Expression): void => {
       for (const element of pattern.elements) {
@@ -468,13 +486,13 @@ export class MethodWrites {
           element.name,
         )
         if (!ts.isIdentifier(name)) continue
-        const value: Option<ts.Expression> = Option.fromUndefined(property(object, name.text))
+        const value: Option<ts.Expression> = property(object, name.text)
         if (value.isSome()) supplied.set(element, value.value)
       }
     }
     let carriesWrite: boolean = false
     for (const [i, parameter] of params.entries()) {
-      const value: Option<ts.Expression> = Option.fromUndefined(args[i])
+      const value: Option<ts.Expression> = Expression.item(args, i)
       if (value.isNone()) continue
       supplied.set(parameter, value.value)
       if (ts.isObjectBindingPattern(parameter.name)) unpack(parameter.name, value.value)
@@ -483,9 +501,7 @@ export class MethodWrites {
         carriesWrite ||= origin.properties.some((field: ts.ObjectLiteralElementLike): boolean => {
           const name: Option<ts.PropertyName> = Option.fromUndefined(field.name)
           if (name.isNone() || !ts.isIdentifier(name.value)) return false
-          const item: Option<ts.Expression> = Option.fromUndefined(
-            property(origin, name.value.text),
-          )
+          const item: Option<ts.Expression> = property(origin, name.value.text)
           return item.isSome() && MethodWrites.isAssign(item.value, checker, new Set())
         })
       } else if (checker.getTypeAtLocation(value.value).getCallSignatures().length !== 0)
@@ -496,11 +512,9 @@ export class MethodWrites {
       const value: ts.Expression = Expression.constant(input, checker)
       if (ts.isPropertyAccessExpression(value)) {
         const owner: ts.Expression = argument(value.expression)
-        return Option.fromUndefined(property(owner, value.name.text)).getOr(value)
+        return property(owner, value.name.text).getOr(value)
       }
-      const local: Option<ts.Declaration> = Option.fromUndefined(
-        checker.getSymbolAtLocation(value)?.valueDeclaration,
-      )
+      const local: Option<ts.Declaration> = Expression.declaration(value, checker)
       if (local.isSome() && supplied.has(local.value))
         return Option.fromUndefined(supplied.get(local.value)).getOr(value)
       if (
@@ -518,14 +532,13 @@ export class MethodWrites {
       return value
     }
     const flow: FlowConditions = new FlowConditions(checker)
-    const truth = (input: ts.Expression): ReturnType<Option<boolean>['toUndefined']> => {
+    const truth = (input: ts.Expression): Option<boolean> => {
       const value: ts.Expression = argument(input)
       const result: Option<boolean> = Option.fromUndefined(flow.evaluate(value))
-      if (result.isSome()) return result.value
-      if (ts.isPrefixUnaryExpression(value) && value.operator === ts.SyntaxKind.ExclamationToken) {
-        const result: Option<boolean> = Option.fromUndefined(truth(value.operand))
-        return result.isNone() ? undefined : !result.value
-      }
+      if (result.isSome()) return result
+      if (ts.isPrefixUnaryExpression(value) && value.operator === ts.SyntaxKind.ExclamationToken)
+        return truth(value.operand).map((flag: boolean): boolean => !flag)
+      return Option.None()
     }
     const visit = (node: ts.Node, remaining: number): boolean => {
       if (ts.isFunctionLike(node)) return false
@@ -534,18 +547,15 @@ export class MethodWrites {
           if (visit(statement, remaining)) return true
           if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) break
           if (ts.isIfStatement(statement)) {
-            const result: Option<boolean> = Option.fromUndefined(truth(statement.expression))
-            const chosen: Option<ts.Statement> = Option.fromUndefined(
-              result.toUndefined() === true
-                ? statement.thenStatement
-                : result.toUndefined() === false
-                  ? statement.elseStatement
-                  : undefined,
-            )
-            const last: Option<ts.Statement> = Option.fromUndefined(
-              chosen.isSome() && ts.isBlock(chosen.value)
-                ? chosen.value.statements.at(-1)
-                : chosen.toUndefined(),
+            const result: Option<boolean> = truth(statement.expression)
+            const chosen: Option<ts.Statement> = result.isNone()
+              ? Option.None()
+              : result.value
+                ? Option.Some(statement.thenStatement)
+                : Option.fromUndefined(statement.elseStatement)
+            const last: Option<ts.Statement> = chosen.flatMap(
+              (branch: ts.Statement): Option<ts.Statement> =>
+                ts.isBlock(branch) ? Expression.last(branch.statements) : Option.Some(branch),
             )
             if (
               last.isSome() &&
@@ -557,14 +567,15 @@ export class MethodWrites {
         return false
       }
       if (ts.isIfStatement(node)) {
-        const result: Option<boolean> = Option.fromUndefined(truth(node.expression))
-        if (result.toUndefined() === true) return visit(node.thenStatement, remaining)
+        const result: Option<boolean> = truth(node.expression)
+        if (result.mapOr(false, (flag: boolean): boolean => flag))
+          return visit(node.thenStatement, remaining)
         const alternative: Option<ts.Statement> = Option.fromUndefined(node.elseStatement)
-        if (result.toUndefined() === false)
+        if (result.mapOr(false, (flag: boolean): boolean => !flag))
           return alternative.isSome() && visit(alternative.value, remaining)
       }
       if (ts.isConditionalExpression(node)) {
-        const result: Option<boolean> = Option.fromUndefined(truth(node.condition))
+        const result: Option<boolean> = truth(node.condition)
         if (result.isSome()) return visit(result.value ? node.whenTrue : node.whenFalse, remaining)
       }
       if (
@@ -573,7 +584,7 @@ export class MethodWrites {
           node.operatorToken.kind === ts.SyntaxKind.BarBarToken)
       ) {
         if (visit(node.left, remaining)) return true
-        const result: Option<boolean> = Option.fromUndefined(truth(node.left))
+        const result: Option<boolean> = truth(node.left)
         if (
           result.isNone() ||
           result.value === (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
@@ -601,7 +612,7 @@ export class MethodWrites {
         const invocation: Invocation = MethodWrites.invocation(node, checker)
         const fn: ts.Expression = argument(invocation.callee)
         const values: ts.Expression[] = invocation.args.map(argument)
-        const spread: Option<ts.Expression> = Option.fromUndefined(invocation.spread).map(
+        const spread: Option<ts.Expression> = invocation.spread.map(
           (input: ts.Expression): ts.Expression => Expression.constant(argument(input), checker),
         )
         if (spread.isSome() && ts.isArrayLiteralExpression(spread.value))
@@ -611,9 +622,7 @@ export class MethodWrites {
           MethodWrites.isAssign(fn, checker, new Set()) &&
           MethodWrites.patch(
             values,
-            spread.isSome() && !ts.isArrayLiteralExpression(spread.value)
-              ? spread.value
-              : undefined,
+            spread.isSome() && !ts.isArrayLiteralExpression(spread.value) ? spread : Option.None(),
             checker,
           )
         )
@@ -622,7 +631,7 @@ export class MethodWrites {
           if (active.has(fn)) return false
           const previous: Map<ts.Node, ts.Expression> = new Map(supplied)
           for (const [i, parameter] of fn.parameters.entries()) {
-            const value: Option<ts.Expression> = Option.fromUndefined(values[i])
+            const value: Option<ts.Expression> = Expression.item(values, i)
             if (value.isSome()) supplied.set(parameter, value.value)
           }
           active.add(fn)
@@ -632,18 +641,20 @@ export class MethodWrites {
           for (const [key, value] of previous) supplied.set(key, value)
           if (invalid) return true
         } else if (
-          values.some((value: ts.Expression, i: number): boolean => value !== invocation.args[i]) &&
+          values.some(
+            (value: ts.Expression, i: number): boolean =>
+              !Expression.item(invocation.args, i).mapOr(
+                false,
+                (original: ts.Expression): boolean => original === value,
+              ),
+          ) &&
           MethodWrites.forwarded(node, values, checker, active)
         )
           return true
       }
-      return (
-        ts.forEachChild(
-          node,
-          (child: ts.Node): ReturnType<Option<boolean>['toUndefined']> =>
-            visit(child, remaining) ? true : undefined,
-        ) === true
-      )
+      return Option.fromUndefined(
+        ts.forEachChild(node, (child: ts.Node): boolean => visit(child, remaining)),
+      ).getOr(false)
     }
     active.add(declaration)
 
@@ -652,6 +663,35 @@ export class MethodWrites {
     )
     active.delete(declaration)
     return invalid
+  }
+
+  private static boxedPayload(
+    expression: ts.Expression,
+    checker: ts.TypeChecker,
+  ): Option<ts.Expression> {
+    const value: ts.Expression = Expression.constant(expression, checker)
+    if (ts.isCallExpression(value) && Expression.boxedName(value, checker).isSome()) {
+      const name: string = Expression.boxedName(value, checker).getOr('')
+      if (name === 'fromUndefined' || name === 'fromNullable')
+        return Expression.item(value.arguments, 0)
+      if ((name === 'get' || name === 'getOr') && ts.isPropertyAccessExpression(value.expression))
+        return MethodWrites.boxedPayload(value.expression.expression, checker)
+    }
+    if (!ts.isIdentifier(value)) return Option.None()
+    const found: Option<ts.Declaration> = Expression.declaration(value, checker)
+    if (found.isNone() || !ts.isVariableDeclaration(found.value)) return Option.None()
+    return Option.fromUndefined(found.value.initializer).flatMap(
+      (initial: ts.Expression): Option<ts.Expression> => MethodWrites.boxedPayload(initial, checker),
+    )
+  }
+
+  private static tapCall(fn: ts.Node): Option<ts.CallExpression> {
+    const parent: ts.Node = fn.parent
+    if (!ts.isCallExpression(parent)) return Option.None()
+    if (!parent.arguments.some((argument: ts.Expression): boolean => argument === fn))
+      return Option.None()
+    if (!ts.isPropertyAccessExpression(parent.expression)) return Option.None()
+    return parent.expression.name.text === 'tapSome' ? Option.Some(parent) : Option.None()
   }
 
   /** @fallback Shorthand bindings use their local name. */
@@ -664,9 +704,9 @@ export class MethodWrites {
     if (seen.has(callee)) return false
     seen.add(callee)
     let type: ts.Type = checker.getTypeAtLocation(callee)
-    const binding: Option<ts.Declaration> = Option.fromUndefined(
-      ts.isIdentifier(callee) ? checker.getSymbolAtLocation(callee)?.valueDeclaration : undefined,
-    )
+    const binding: Option<ts.Declaration> = ts.isIdentifier(callee)
+      ? Expression.declaration(callee, checker)
+      : Option.None()
     if (ts.isConditionalExpression(callee))
       return (
         MethodWrites.isAssign(callee.whenTrue, checker, seen) ||
@@ -674,8 +714,10 @@ export class MethodWrites {
       )
     if (ts.isPropertyAccessExpression(callee)) {
       const owner: ts.Expression = Expression.constant(callee.expression, checker)
-      const field: Option<ts.Declaration> = Option.fromUndefined(
-        checker.getTypeAtLocation(owner).getProperty(callee.name.text)?.valueDeclaration,
+      const field: Option<ts.Declaration> = MethodWrites.fieldDeclaration(
+        owner,
+        callee.name.text,
+        checker,
       )
       if (
         field.isSome() &&
@@ -685,8 +727,9 @@ export class MethodWrites {
         if (initial.isSome()) return MethodWrites.isAssign(initial.value, checker, seen)
       }
       if (field.isSome() && ts.isShorthandPropertyAssignment(field.value)) {
-        const variable: Option<ts.Declaration> = Option.fromUndefined(
-          checker.getShorthandAssignmentValueSymbol(field.value)?.valueDeclaration,
+        const variable: Option<ts.Declaration> = MethodWrites.shorthandDeclaration(
+          field.value,
+          checker,
         )
         if (variable.isSome() && ts.isVariableDeclaration(variable.value)) {
           const initial: Option<ts.Expression> = Option.fromUndefined(variable.value.initializer)
@@ -720,14 +763,23 @@ export class MethodWrites {
             ts.isBinaryExpression(node) &&
             node.end <= callee.pos &&
             node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-            checker.getSymbolAtLocation(node.left)?.valueDeclaration === binding.value
+            Expression.declaration(node.left, checker).mapOr(
+              false,
+              (found: ts.Declaration): boolean => found === binding.value,
+            )
           ) {
             const guards: Guard[] = flow.required(node, scope)
             let certain: boolean = true
             for (const { condition, truth } of guards) {
               const test: Option<FlowFact> = Option.fromUndefined(flow.test(condition))
               if (test.isNone() || !facts.has(test.value.symbol)) certain = false
-              else if (facts.get(test.value.symbol) !== (test.value.positive === truth)) return
+              else if (
+                !Expression.lookup(facts, test.value.symbol).mapOr(
+                  false,
+                  (known: boolean): boolean => known === (test.value.positive === truth),
+                )
+              )
+                return
             }
             if (
               ts.isExpressionStatement(node.parent) &&
@@ -755,8 +807,11 @@ export class MethodWrites {
       if (ts.isVariableDeclaration(owner)) {
         const input: Option<ts.Expression> = Option.fromUndefined(owner.initializer)
         if (input.isSome()) {
-          const entries: Option<ts.Expression[]> = Option.fromUndefined(
-            StoredOperations.destructure(input.value, binding.value, callee, checker),
+          const entries: Option<ts.Expression[]> = StoredOperations.destructure(
+            input.value,
+            binding.value,
+            callee,
+            checker,
           )
           if (entries.isSome())
             return entries.value.some((item: ts.Expression): boolean =>
@@ -764,7 +819,13 @@ export class MethodWrites {
             )
         }
       }
-      if (binding.value.parent.elements[1] === binding.value && ts.isVariableDeclaration(owner))
+      if (
+        Expression.item(binding.value.parent.elements, 1).mapOr(
+          false,
+          (element: ts.ArrayBindingElement): boolean => element === binding.value,
+        ) &&
+        ts.isVariableDeclaration(owner)
+      )
         loopBinding = Option.Some(owner)
     }
     if (
@@ -774,8 +835,10 @@ export class MethodWrites {
       ts.isForOfStatement(loopBinding.value.parent.parent)
     ) {
       const loop: ts.ForOfStatement = loopBinding.value.parent.parent
-      const entries: Option<readonly ts.Expression[]> = Option.fromUndefined(
-        StoredOperations.read(loop.expression, loop, checker),
+      const entries: Option<readonly ts.Expression[]> = StoredOperations.read(
+        loop.expression,
+        loop,
+        checker,
       )
       if (entries.isSome())
         return entries.value.some((item: ts.Expression): boolean =>
@@ -783,13 +846,32 @@ export class MethodWrites {
         )
     }
     if (ts.isElementAccessExpression(callee)) {
-      const entries: Option<readonly ts.Expression[]> = Option.fromUndefined(
-        StoredOperations.read(callee.expression, callee, checker, callee.argumentExpression),
+      const entries: Option<readonly ts.Expression[]> = StoredOperations.read(
+        callee.expression,
+        callee,
+        checker,
+        Option.Some(callee.argumentExpression),
       )
       if (entries.isSome())
         return entries.value.some((item: ts.Expression): boolean =>
           MethodWrites.isAssign(item, checker, seen),
         )
+    }
+    const boxed: Option<ts.Expression> = MethodWrites.boxedPayload(callee, checker)
+    if (boxed.isSome()) return MethodWrites.isAssign(boxed.value, checker, seen)
+    if (
+      binding.isSome() &&
+      ts.isParameter(binding.value) &&
+      ts.isFunctionLike(binding.value.parent)
+    ) {
+      const tap: Option<ts.CallExpression> = MethodWrites.tapCall(binding.value.parent)
+      if (tap.isSome() && ts.isPropertyAccessExpression(tap.value.expression)) {
+        const payload: Option<ts.Expression> = MethodWrites.boxedPayload(
+          tap.value.expression.expression,
+          checker,
+        )
+        if (payload.isSome()) return MethodWrites.isAssign(payload.value, checker, seen)
+      }
     }
     if (ts.isCallExpression(callee)) {
       const access: ts.LeftHandSideExpression = callee.expression
@@ -797,42 +879,42 @@ export class MethodWrites {
         ts.isPropertyAccessExpression(access) &&
         ['get', 'at', 'pop', 'shift'].includes(access.name.text)
       ) {
-        const selected: Option<readonly ts.Expression[]> = Option.fromUndefined(
-          StoredOperations.read(
-            access.expression,
-            callee,
-            checker,
-            callee.arguments[0],
-            access.name.text === 'pop' || access.name.text === 'shift'
-              ? access.name.text
-              : undefined,
-          ),
+        const selected: Option<readonly ts.Expression[]> = StoredOperations.read(
+          access.expression,
+          callee,
+          checker,
+          Expression.item(callee.arguments, 0),
+          access.name.text === 'pop' || access.name.text === 'shift' ? access.name.text : '',
         )
         if (selected.isSome())
           return selected.value.some((item: ts.Expression): boolean =>
             MethodWrites.isAssign(item, checker, seen),
           )
       }
-      const decl: ts.Signature['declaration'] = checker.getResolvedSignature(callee)?.declaration
-      if (typeof decl !== 'undefined' && isFunctionLikeDeclaration(decl)) {
-        const returnedBody: Option<ts.ConciseBody> = Option.fromUndefined(decl.body)
+      const decl: Option<ts.Node> = Expression.signature(callee, checker).flatMap(
+        (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
+      )
+      if (decl.isSome() && isFunctionLikeDeclaration(decl.value)) {
+        const returnedBody: Option<ts.ConciseBody> = Option.fromUndefined(decl.value.body)
         if (returnedBody.isNone()) return false
         const body: ts.ConciseBody = returnedBody.value
-        const returned: Option<ts.Node> = Option.fromUndefined(
-          ts.isBlock(body) && body.statements.length === 1 ? body.statements[0] : body,
-        )
-        const result: Option<ts.Node> = Option.fromUndefined(
-          returned.isSome() && ts.isReturnStatement(returned.value)
-            ? returned.value.expression
-            : returned.toUndefined(),
+        const returned: Option<ts.Node> =
+          ts.isBlock(body) && body.statements.length === 1
+            ? Expression.item(body.statements, 0)
+            : Option.Some(body)
+        const result: Option<ts.Node> = returned.flatMap((node: ts.Node): Option<ts.Node> =>
+          ts.isReturnStatement(node) ? Option.fromUndefined(node.expression) : Option.Some(node),
         )
         if (result.isSome() && ts.isExpression(result.value)) {
-          const origin: Option<ts.Declaration> = Option.fromUndefined(
-            checker.getSymbolAtLocation(result.value)?.valueDeclaration,
-          )
-          if (origin.isSome() && ts.isParameter(origin.value) && origin.value.parent === decl) {
-            const arg: Option<ts.Expression> = Option.fromUndefined(
-              callee.arguments[decl.parameters.indexOf(origin.value)],
+          const origin: Option<ts.Declaration> = Expression.declaration(result.value, checker)
+          if (
+            origin.isSome() &&
+            ts.isParameter(origin.value) &&
+            origin.value.parent === decl.value
+          ) {
+            const arg: Option<ts.Expression> = Expression.item(
+              callee.arguments,
+              decl.value.parameters.indexOf(origin.value),
             )
             if (arg.isSome()) return MethodWrites.isAssign(arg.value, checker, seen)
           }
@@ -846,28 +928,38 @@ export class MethodWrites {
       ts.isObjectBindingPattern(binding.value.parent)
     ) {
       const owner: ts.Node = binding.value.parent.parent
-      const name: ts.Node = binding.value.propertyName ?? binding.value.name
+      const name: ts.Node = Option.fromUndefined<ts.Node>(binding.value.propertyName).getOr(
+        binding.value.name,
+      )
       if (ts.isVariableDeclaration(owner) && ts.isIdentifier(name)) {
         const initial: Option<ts.Expression> = Option.fromUndefined(owner.initializer)
         if (initial.isNone()) return false
         const source: ts.Type = checker.getTypeAtLocation(
           Expression.constant(initial.value, checker),
         )
-        const property: Option<ts.Symbol> = Option.fromUndefined(source.getProperty(name.text))
+        const property: Option<ts.Symbol> = Expression.property(source, name.text)
         if (property.isSome()) type = checker.getTypeOfSymbolAtLocation(property.value, owner)
       }
     }
-    return TypeInformation.isObjectMethod(type.getCallSignatures()[0]?.declaration, 'assign')
+    return TypeInformation.isObjectMethod(
+      Expression.item(type.getCallSignatures(), 0).flatMap(
+        (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
+      ),
+      'assign',
+    )
   }
 
   private static patch(
     args: readonly ts.Expression[],
-    spread: ts.VariableDeclaration['initializer'],
+    spread: Option<ts.Expression>,
     checker: ts.TypeChecker,
   ): boolean {
     const values: WriteSource[] = []
     const expand = (arg: ts.Expression): void => {
-      if (!ts.isSpreadElement(arg) && arg !== spread) {
+      if (
+        !ts.isSpreadElement(arg) &&
+        !spread.mapOr(false, (value: ts.Expression): boolean => arg === value)
+      ) {
         values.push({
           site: arg,
           type: Expression.constraint(
@@ -893,18 +985,20 @@ export class MethodWrites {
       }
     }
     args.forEach(expand)
-    if (typeof spread !== 'undefined') expand(spread)
-    const [first, ...sources]: WriteSource[] = values
-    if (typeof first === 'undefined') return false
-    const target: ts.Expression = first.site
-    const owner: ts.Type = first.type
+    if (spread.isSome()) expand(spread.value)
+    const first: Option<WriteSource> = Expression.item(values, 0)
+    const sources: WriteSource[] = values.slice(1)
+    if (first.isNone()) return false
+    const target: ts.Expression = first.value.site
+    const owner: ts.Type = first.value.type
     const view: ts.Type =
-      ts.isSpreadElement(target) || target === spread
+      ts.isSpreadElement(target) ||
+      spread.mapOr(false, (value: ts.Expression): boolean => target === value)
         ? owner
         : Expression.constraint(checker.getTypeAtLocation(target), checker)
     const protectedKey = (key: string): boolean => {
       for (const type of [view, owner]) {
-        const member: Option<ts.Symbol> = Option.fromUndefined(type.getProperty(key))
+        const member: Option<ts.Symbol> = Expression.property(type, key)
         if (member.isSome() && MethodWrites.protectedMember(type, member.value, checker, target))
           return true
       }
@@ -921,17 +1015,50 @@ export class MethodWrites {
             .getProperties()
             .some(
               (key: ts.Symbol): boolean =>
-                key.declarations?.some(
-                  (d: ts.Declaration): boolean =>
-                    ts.isMethodDeclaration(d) && ts.isClassLike(d.parent),
-                ) !== true &&
+                !Expression.declarations(key).mapOr(
+                  false,
+                  (declarations: readonly ts.Declaration[]): boolean =>
+                    declarations.some(
+                      (d: ts.Declaration): boolean =>
+                        ts.isMethodDeclaration(d) && ts.isClassLike(d.parent),
+                    ),
+                ) &&
                 (protectedKey(key.name) ||
-                  (instance && Option.fromUndefined(owner.getProperty(key.name)).isNone())),
+                  (instance && Expression.property(owner, key.name).isNone())),
             ) ||
           (Option.fromUndefined(part.getStringIndexType()).isSome() &&
             (instance ||
               view.getProperties().some((key: ts.Symbol): boolean => protectedKey(key.name)))),
       )
     })
+  }
+
+  private static declared(
+    field: ts.Symbol,
+    match: (declaration: ts.Declaration) => boolean,
+  ): boolean {
+    return Expression.declarations(field).mapOr(
+      false,
+      (declarations: readonly ts.Declaration[]): boolean => declarations.some(match),
+    )
+  }
+
+  private static fieldDeclaration(
+    owner: ts.Expression,
+    name: string,
+    checker: ts.TypeChecker,
+  ): Option<ts.Declaration> {
+    return Expression.property(checker.getTypeAtLocation(owner), name).flatMap(
+      Expression.valueDeclaration,
+    )
+  }
+
+  private static shorthandDeclaration(
+    field: ts.ShorthandPropertyAssignment,
+    checker: ts.TypeChecker,
+  ): Option<ts.Declaration> {
+    return Option.fromUndefined(checker.getShorthandAssignmentValueSymbol(field)).flatMap(
+      Expression.valueDeclaration,
+    )
   }
 }

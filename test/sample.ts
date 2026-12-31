@@ -88,6 +88,6 @@ interface Row {
 }
 const row: Row = { name: O.Some('Ada') }
 const items: readonly string[] = ['A']
-const lookup: Record<number, string> = { 0: 'A' }
-export const first = items[0]
-export const byId = lookup[0]
+const lookup: ReadonlyMap<number, string> = new Map([[0, 'A']])
+export const first = O.fromUndefined(items[0]).getOr('A')
+export const byId = O.fromUndefined(lookup.get(0)).getOr('A')

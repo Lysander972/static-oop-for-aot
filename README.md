@@ -1,7 +1,6 @@
 # static-oop-for-aot
 
-[AOT 语法子集](./AOT-SUBSET.md) lists the accepted and rejected forms, their
-type requirements, and the tests that check exact diagnostics in TS and TSX.
+[AOT 语法子集](./AOT-SUBSET.md) 记录封闭世界的接受条件、语法集合、库符号集合、使用者扩展白名单，以及各规则的接受与拒绝形态。
 
 An ESLint flat config for static OOP TypeScript aimed at AOT compilation. Install it alongside ESLint, TypeScript and typescript-eslint.
 
@@ -59,6 +58,7 @@ export default staticOop({
 - `baseline` maps project-relative paths to previous source text for `no-union`,
   `no-reflection`, `no-internal-unknown` and `catch-dispatch`. Set `strict: true`
   to check the full source for all four rules.
+- 库白名单可扩展。指定库名则该库导出全部进入白名单；指定库名及其清单则仅清单中的导出或成员进入白名单。语法种类保持封闭。
 
 ## Static checks
 

@@ -17,21 +17,26 @@ export class StoredOperations {
     binding: ts.BindingElement,
     use: ts.Node,
     checker: ts.TypeChecker,
-  ): ReturnType<Option<ts.Expression[]>['toUndefined']> {
+  ): Option<ts.Expression[]> {
     const conditions: FlowConditions = new FlowConditions(checker)
     const index: number = binding.parent.elements.indexOf(binding)
-    return conditions.atUse(use, (): ReturnType<Option<ts.Expression[]>['toUndefined']> => {
-      const paths: Option<ts.Expression[][]> = Option.fromUndefined(
-        StoredOperations.paths(input, input, checker, new Set(), conditions),
+    return conditions.atUse(use, (): Option<ts.Expression[]> => {
+      const paths: Option<ts.Expression[][]> = StoredOperations.paths(
+        input,
+        input,
+        checker,
+        new Set(),
+        conditions,
       )
-      return paths.toUndefined()?.flatMap((state: Sequence): ts.Expression[] => {
-        const item: Option<ts.Expression> = Option.fromUndefined(state[index])
+      if (paths.isNone()) return Option.None()
+      return Option.Some(paths.value.flatMap((state: Sequence): ts.Expression[] => {
+        const item: Option<ts.Expression> = Expression.item(state, index)
         const selected: ts.Expression[] = item.isSome() ? [item.value] : []
         const initial: Option<ts.Expression> = Option.fromUndefined(binding.initializer)
-        if (initial.isSome() && conditions.mayBeUndefined(item.toUndefined()))
+        if (initial.isSome() && (item.isNone() || conditions.mayBeUndefined(item.value)))
           selected.push(initial.value)
         return selected
-      })
+      }))
     })
   }
 
@@ -39,36 +44,36 @@ export class StoredOperations {
     receiver: ts.Expression,
     use: ts.Node,
     checker: ts.TypeChecker,
-    selector: ts.VariableDeclaration['initializer'] = undefined,
+    selector: Option<ts.Expression> = Option.None(),
     end: string = '',
-  ): ReturnType<Option<readonly ts.Expression[]>['toUndefined']> {
-    const paths: Option<ts.Expression[][]> = Option.fromUndefined(
-      StoredOperations.paths(
-        receiver,
-        use,
-        checker,
-        new Set(),
-        new FlowConditions(checker),
-        selector,
-      ),
+  ): Option<readonly ts.Expression[]> {
+    const paths: Option<ts.Expression[][]> = StoredOperations.paths(
+      receiver,
+      use,
+      checker,
+      new Set(),
+      new FlowConditions(checker),
+      selector,
     )
-    if (paths.isNone()) return
+    if (paths.isNone()) return Option.None()
     const type: ts.Type = checker.getTypeAtLocation(receiver)
-    if (!checker.isArrayType(type) && !checker.isTupleType(type)) return paths.value.flat()
-    const index: Option<number> = Option.fromUndefined(
+    if (!checker.isArrayType(type) && !checker.isTupleType(type))
+      return Option.Some(paths.value.flat())
+    const index: Option<number> =
       end === 'pop'
-        ? -1
+        ? Option.Some(-1)
         : end === 'shift'
-          ? 0
-          : typeof selector !== 'undefined'
-            ? Expression.number(selector, checker)
-            : undefined,
+          ? Option.Some(0)
+          : selector.flatMap(
+              (value: ts.Expression): Option<number> => Expression.number(value, checker),
+            )
+    if (index.isNone()) return Option.Some(paths.value.flat())
+    return Option.Some(
+      paths.value.flatMap((state: Sequence): ts.Expression[] => {
+        const item: Option<ts.Expression> = Expression.item(state, index.value)
+        return item.isSome() ? [item.value] : []
+      }),
     )
-    if (index.isNone()) return paths.value.flat()
-    return paths.value.flatMap((state: Sequence): ts.Expression[] => {
-      const item: Option<ts.Expression> = Option.fromUndefined(state.at(index.value))
-      return item.isSome() ? [item.value] : []
-    })
   }
 
   private static paths(
@@ -77,28 +82,32 @@ export class StoredOperations {
     checker: ts.TypeChecker,
     seen: Visited,
     conditions: FlowConditions,
-    selector: ts.VariableDeclaration['initializer'] = undefined,
-  ): ReturnType<Option<ts.Expression[][]>['toUndefined']> {
+    selector: Option<ts.Expression> = Option.None(),
+  ): Option<ts.Expression[][]> {
     const identity = (input: ts.Expression): ts.Expression =>
       ArrayEdit.storage(Expression.constant(input, checker), checker)
     const value: ts.Expression = identity(receiver)
-    if (seen.has(value)) return
+    if (seen.has(value)) return Option.None()
     const guard: Option<ts.Symbol> = Option.fromUndefined(
       conditions.collectionGuard(value, use, identity),
     )
     if (guard.isSome())
-      return [false, true].flatMap((flag: boolean): ts.Expression[][] =>
-        conditions.assuming(guard.value, flag, (): ts.Expression[][] =>
-          Option.fromUndefined(
-            StoredOperations.paths(receiver, use, checker, new Set(seen), conditions, selector),
-          ).getOr([]),
+      return Option.Some(
+        [false, true].flatMap((flag: boolean): ts.Expression[][] =>
+          conditions.assuming(guard.value, flag, (): ts.Expression[][] =>
+            StoredOperations.paths(
+              receiver,
+              use,
+              checker,
+              new Set(seen),
+              conditions,
+              selector,
+            ).getOr([]),
+          ),
         ),
       )
     seen.add(value)
-    const read = (
-      input: ts.Expression,
-      site: ts.Node,
-    ): ReturnType<Option<ts.Expression[][]>['toUndefined']> =>
+    const read = (input: ts.Expression, site: ts.Node): Option<ts.Expression[][]> =>
       StoredOperations.paths(input, site, checker, new Set(seen), conditions)
     if (
       ts.isCallExpression(value) &&
@@ -116,12 +125,12 @@ export class StoredOperations {
           ? checker.getNumberLiteralType(type.value)
           : checker.getStringLiteralType(type.value)
         if (!literals.has(canonical)) literals.set(canonical, item)
-        return Option.fromUndefined(literals.get(canonical)).getOr(item)
+        return Expression.lookup(literals, canonical).getOr(item)
       }
-      const symbol: Option<ts.Symbol> = Option.fromUndefined(checker.getSymbolAtLocation(item))
+      const symbol: Option<ts.Symbol> = Expression.symbol(item, checker)
       if (symbol.isNone()) return item
       if (!symbols.has(symbol.value)) symbols.set(symbol.value, item)
-      return Option.fromUndefined(symbols.get(symbol.value)).getOr(item)
+      return Expression.lookup(symbols, symbol.value).getOr(item)
     }
     let paths: ts.Expression[][] = [[]]
     const entries: Map<ts.Expression, ts.Expression> = new Map<
@@ -135,27 +144,25 @@ export class StoredOperations {
         for (const state of paths) state.push(item)
         return true
       }
-      const suffixes: Option<ts.Expression[][]> = Option.fromUndefined(read(item, item))
+      const suffixes: Option<ts.Expression[][]> = read(item, item)
       if (suffixes.isNone()) return false
       paths = paths.flatMap((state: Sequence): ts.Expression[][] =>
         suffixes.value.map((suffix: Sequence): ts.Expression[] => state.concat(suffix)),
       )
       return true
     }
-    const rest: Option<RestBinding> = Option.fromUndefined(ArrayEdit.rest(value))
+    const rest: Option<RestBinding> = ArrayEdit.rest(value)
     const restSource: Option<ts.Expression> = rest.flatMap(
       (entry: RestBinding): Option<ts.Expression> => Option.fromUndefined(entry.owner.initializer),
     )
     if (rest.isSome() && restSource.isSome()) {
-      const source: Option<ts.Expression[][]> = Option.fromUndefined(
-        read(restSource.value, restSource.value),
-      )
-      if (source.isNone()) return
+      const source: Option<ts.Expression[][]> = read(restSource.value, restSource.value)
+      if (source.isNone()) return Option.None()
       paths = source.value.map((state: Sequence): ts.Expression[] => state.slice(rest.value.offset))
     } else if (ts.isArrayLiteralExpression(value)) {
       for (const item of value.elements)
         if (!(ts.isSpreadElement(item) ? append(item.expression, true) : append(item, false)))
-          return
+          return Option.None()
     } else if (
       isArray &&
       ts.isCallExpression(value) &&
@@ -165,21 +172,24 @@ export class StoredOperations {
       const method: string = access.name.text
       const from: boolean =
         method === 'from' &&
-        checker.getTypeAtLocation(access.expression).getSymbol()?.name === 'ArrayConstructor'
-      const input: Option<ts.Expression> = Option.fromUndefined(
-        from ? value.arguments[0] : access.expression,
-      )
-      if (input.isNone() || (from && Option.fromUndefined(value.arguments[1]).isSome())) return
-      const source: Option<ts.Expression[][]> = Option.fromUndefined(read(input.value, value))
-      if (source.isNone()) return
+        Expression.typeSymbol(checker.getTypeAtLocation(access.expression)).mapOr(
+          false,
+          (symbol: ts.Symbol): boolean => symbol.name === 'ArrayConstructor',
+        )
+      const input: Option<ts.Expression> = from
+        ? Expression.item(value.arguments, 0)
+        : Option.Some(access.expression)
+      if (input.isNone() || (from && Expression.item(value.arguments, 1).isSome()))
+        return Option.None()
+      const source: Option<ts.Expression[][]> = read(input.value, value)
+      if (source.isNone()) return Option.None()
       paths = source.value
       if (method === 'slice' || method === 'splice') {
         paths = paths.map((state: Sequence): ts.Expression[] => {
-          const edit: Option<ArrayEdit> = Option.fromUndefined(
+          const edit: Option<ArrayEdit> =
             method === 'slice'
               ? ArrayEdit.slice(value, state.length, checker)
-              : ArrayEdit.read(value, state.length, checker),
-          )
+              : ArrayEdit.read(value, state.length, checker)
           return edit.isSome()
             ? state.slice(edit.value.start, edit.value.start + edit.value.removed)
             : state
@@ -187,7 +197,8 @@ export class StoredOperations {
       } else if (method === 'concat') {
         for (const item of value.arguments) {
           const itemType: ts.Type = checker.getTypeAtLocation(item)
-          if (!append(item, checker.isArrayType(itemType) || checker.isTupleType(itemType))) return
+          if (!append(item, checker.isArrayType(itemType) || checker.isTupleType(itemType)))
+            return Option.None()
         }
       } else if (method === 'toReversed') {
         for (const state of paths) state.reverse()
@@ -202,30 +213,33 @@ export class StoredOperations {
               (arg: ts.Expression): ts.Expression => arg,
             )
           )
-            return
+            return Option.None()
       }
-    } else if (ts.isNewExpression(value) && type.getSymbol()?.name === 'Map') {
-      const first: Option<ts.Expression> = Option.fromUndefined(value.arguments?.[0])
-      const initial: Option<ts.Expression> = Option.fromUndefined(
-        first.isSome() ? Expression.constant(first.value, checker) : undefined,
+    } else if (
+      ts.isNewExpression(value) &&
+      Expression.typeSymbol(type).mapOr(false, (symbol: ts.Symbol): boolean => symbol.name === 'Map')
+    ) {
+      const first: Option<ts.Expression> = Option.fromUndefined(value.arguments).flatMap(
+        (args: readonly ts.Expression[]): Option<ts.Expression> => Expression.item(args, 0),
+      )
+      const initial: Option<ts.Expression> = first.map(
+        (item: ts.Expression): ts.Expression => Expression.constant(item, checker),
       )
       if (initial.isSome() && ts.isArrayLiteralExpression(initial.value)) {
         for (const item of initial.value.elements) {
           if (!ts.isArrayLiteralExpression(item)) continue
-          const name: Option<ts.Expression> = Option.fromUndefined(item.elements[0])
-          const element: Option<ts.Expression> = Option.fromUndefined(item.elements[1])
+          const name: Option<ts.Expression> = Expression.item(item.elements, 0)
+          const element: Option<ts.Expression> = Expression.item(item.elements, 1)
           if (name.isSome() && element.isSome()) entries.set(key(name.value), element.value)
         }
       }
-    } else return
+    } else return Option.None()
 
     const same = (input: ts.Expression): boolean => identity(input) === value
     const edit = (op: ts.Expression, state: Sequence, map: Entries, spreads: Spreads): void => {
       if (ts.isBinaryExpression(op) && op.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         if (ts.isElementAccessExpression(op.left) && same(op.left.expression)) {
-          const index: Option<number> = Option.fromUndefined(
-            Expression.number(op.left.argumentExpression, checker),
-          )
+          const index: Option<number> = Expression.number(op.left.argumentExpression, checker)
           if (index.isSome()) state.splice(index.value, 1, op.right)
         }
         if (
@@ -233,7 +247,7 @@ export class StoredOperations {
           op.left.name.text === 'length' &&
           same(op.left.expression)
         ) {
-          const size: Option<number> = Option.fromUndefined(Expression.number(op.right, checker))
+          const size: Option<number> = Expression.number(op.right, checker)
           if (size.isSome()) state.splice(size.value)
         }
       }
@@ -245,13 +259,11 @@ export class StoredOperations {
         return
       const method: string = op.expression.name.text
       if (isArray) {
-        const change: Option<ArrayEdit> = Option.fromUndefined(
-          ArrayEdit.read(op, state.length, checker),
-        )
+        const change: Option<ArrayEdit> = ArrayEdit.read(op, state.length, checker)
         if (change.isSome()) {
           const inserted: ts.Expression[] = change.value.inserted.flatMap(
             (item: ts.Expression): ts.Expression[] =>
-              ts.isSpreadElement(item) ? Option.fromUndefined(spreads.get(item)).getOr([]) : [item],
+              ts.isSpreadElement(item) ? Expression.lookup(spreads, item).getOr([]) : [item],
           )
           const removed: ts.Expression[] = state.splice(
             change.value.start,
@@ -269,34 +281,35 @@ export class StoredOperations {
           )
       } else {
         if (method === 'clear') map.clear()
-        const name: Option<ts.Expression> = Option.fromUndefined(op.arguments[0])
+        const name: Option<ts.Expression> = Expression.item(op.arguments, 0)
         if (name.isNone()) return
         if (method === 'delete') map.delete(key(name.value))
-        const entry: Option<ts.Expression> = Option.fromUndefined(op.arguments[1])
+        const entry: Option<ts.Expression> = Expression.item(op.arguments, 1)
         if (method === 'set' && entry.isSome()) map.set(key(name.value), entry.value)
       }
     }
     const select = (array: Sequence, map: Entries): ts.Expression[] => {
       if (isArray) return array
-      if (typeof selector === 'undefined') return [...map.values()]
-      const item: Option<ts.Expression> = Option.fromUndefined(map.get(key(selector)))
+      const chosen: Option<ts.Expression> = selector
+      if (chosen.isNone()) return [...map.values()]
+      const item: Option<ts.Expression> = Expression.lookup(map, key(chosen.value))
       return item.isSome() ? [item.value] : []
     }
-    const block: ReturnType<typeof ArrayEdit.block> = ArrayEdit.block(value)
-    if (typeof block === 'undefined')
-      return paths.map((state: Sequence): ts.Expression[] => select(state, entries))
-    const required: Guard[] = conditions.required(use, block)
+    const block: Option<ts.BlockLike> = ArrayEdit.block(value)
+    if (block.isNone())
+      return Option.Some(paths.map((state: Sequence): ts.Expression[] => select(state, entries)))
+    const required: Guard[] = conditions.required(use, block.value)
     for (const { condition, truth } of required) {
       const known: Option<boolean> = Option.fromUndefined(conditions.evaluate(condition))
-      if (known.isSome() && known.value !== truth) return []
+      if (known.isSome() && known.value !== truth) return Option.Some([])
     }
     const visit = (
       statements: readonly ts.Node[],
       state: Sequence,
       map: Entries,
     ): ts.Expression[][] => {
-      for (let i: number = 0; i < statements.length; i++) {
-        const statement: Option<ts.Node> = Option.fromUndefined(statements[i])
+      for (let i: number = 0; i < statements.length; i += 1) {
+        const statement: Option<ts.Node> = Expression.item(statements, i)
         if (statement.isNone() || statement.value.pos >= use.pos) break
         if (statement.value.end <= value.end) continue
         if (ts.isBlock(statement.value))
@@ -320,30 +333,24 @@ export class StoredOperations {
             : ts.isConditionalExpression(node)
               ? node.condition
               : node.left
-          const yes: Option<ts.Node> = Option.fromUndefined(
-            ts.isIfStatement(node)
-              ? node.thenStatement
-              : ts.isConditionalExpression(node)
-                ? node.whenTrue
-                : node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
-                  ? node.right
-                  : undefined,
-          )
-          const no: Option<ts.Node> = Option.fromUndefined(
-            ts.isIfStatement(node)
-              ? node.elseStatement
-              : ts.isConditionalExpression(node)
-                ? node.whenFalse
-                : node.operatorToken.kind === ts.SyntaxKind.BarBarToken
-                  ? node.right
-                  : undefined,
-          )
+          const yes: Option<ts.Node> = ts.isIfStatement(node)
+            ? Option.Some(node.thenStatement)
+            : ts.isConditionalExpression(node)
+              ? Option.Some(node.whenTrue)
+              : node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+                ? Option.Some(node.right)
+                : Option.None()
+          const no: Option<ts.Node> = ts.isIfStatement(node)
+            ? Option.fromUndefined(node.elseStatement)
+            : ts.isConditionalExpression(node)
+              ? Option.Some(node.whenFalse)
+              : node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+                ? Option.Some(node.right)
+                : Option.None()
           const fact: Option<FlowFact> = Option.fromUndefined(conditions.test(condition))
           const known: Option<boolean> = Option.fromUndefined(conditions.evaluate(condition))
           const branch = (truth: boolean): ts.Expression[][] => {
-            const arm: Option<ts.Node> = Option.fromUndefined(
-              truth ? yes.toUndefined() : no.toUndefined(),
-            )
+            const arm: Option<ts.Node> = truth ? yes : no
             const tail: ts.Node[] = statements.slice(i + 1)
             return visit(arm.isSome() ? [arm.value, ...tail] : tail, state.slice(), new Map(map))
           }
@@ -387,17 +394,17 @@ export class StoredOperations {
               ts.isPropertyAccessExpression(child.parent.expression) &&
               same(child.parent.expression.expression)
             ) {
-              const items: Option<ts.Expression[]> = Option.fromUndefined(
-                same(child.expression)
-                  ? state.slice()
-                  : StoredOperations.paths(
-                      child.expression,
-                      child,
-                      checker,
-                      new Set(),
-                      conditions,
-                    )?.flat(),
-              )
+              const items: Option<ts.Expression[]> = same(child.expression)
+                ? Option.Some(state.slice())
+                : StoredOperations.paths(
+                    child.expression,
+                    child,
+                    checker,
+                    new Set(),
+                    conditions,
+                  ).map((found: readonly (readonly ts.Expression[])[]): ts.Expression[] =>
+                    found.flat(),
+                  )
               if (items.isSome()) spreads.set(child, items.value)
             }
             if (ts.isCallExpression(child) || ts.isBinaryExpression(child))
@@ -408,8 +415,10 @@ export class StoredOperations {
       }
       return [select(state, map)]
     }
-    return paths.flatMap((state: Sequence): ts.Expression[][] =>
-      visit(block.statements, state, entries),
+    return Option.Some(
+      paths.flatMap((state: Sequence): ts.Expression[][] =>
+        visit(block.value.statements, state, entries),
+      ),
     )
   }
 }

@@ -44,6 +44,7 @@ export class Preset {
     Linter.RuleEntry
   >([
     ['static-oop/list-subscript', 'error'],
+    ['static-oop/read-convergence', 'error'],
     ['static-oop/checked-exceptions', 'error'],
     ['static-oop/no-redundant-throws', 'error'],
     ['static-oop/no-redundant-option', 'error'],
@@ -56,7 +57,7 @@ export class Preset {
     override: ReadonlyMap<string, Linter.RuleEntry>,
   ): Linter.Config[] {
     const unknown: Set<string> = new Set(override.keys())
-    const typed: boolean = options.typed !== false
+    const typed: boolean = Option.fromUndefined(options.typed).getOr(true)
     const select = (
       rules: ReadonlyMap<string, Linter.RuleEntry>,
       typedRules: ReadonlyMap<string, Linter.RuleEntry>,
@@ -70,6 +71,7 @@ export class Preset {
         )
         settings.set(id, selected === 'error' && setting !== 'off' ? setting : selected)
       }
+      // eslint-disable-next-line static-oop/no-reflection -- ESLint RulesRecord 需要规则键对象
       return Object.fromEntries(settings)
     }
     const current: Plugin = StaticOopPlugin.create(options)
@@ -123,7 +125,7 @@ export class Preset {
         rules: select(
           new Map([
             ...Preset.implementationRules,
-            ...StaticOop.catchRules(options.errorClassNames),
+            ...StaticOop.catchRules(Option.fromUndefined(options.errorClassNames).getOr([])),
           ]),
           Preset.typedImplementationRules,
         ),
@@ -131,6 +133,12 @@ export class Preset {
     ]
     if (unknown.size > 0)
       throw new RuleConfigurationError('Unknown static-oop rules: ', [...unknown])
-    return configs.filter((entry: Linter.Config): boolean => entry.files?.length !== 0)
+    return configs.filter(
+      (entry: Linter.Config): boolean =>
+        Option.fromUndefined(entry.files).mapOr(
+          true,
+          (files: NonNullable<Linter.Config['files']>): boolean => files.length !== 0,
+        ),
+    )
   }
 }

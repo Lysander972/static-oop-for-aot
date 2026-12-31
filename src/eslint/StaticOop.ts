@@ -1,3 +1,4 @@
+import { Option } from '@bloodyowl/boxed'
 import type { Linter } from 'eslint'
 export interface RestrictedSelector {
   readonly selector: string
@@ -47,6 +48,7 @@ export class StaticOop {
     ['no-self-assign', 'error'],
     ['no-self-compare', 'error'],
     ['no-sequences', 'error'],
+    ['no-plusplus', 'error'],
     ['no-new-wrappers', 'error'],
     ['no-promise-executor-return', 'error'],
     ['array-callback-return', 'error'],
@@ -168,45 +170,45 @@ export class StaticOop {
       message: '直接导出 class、interface、enum 或 type 别名。',
     }
     const assertions: RestrictedSelector[] = []
-    if (checks.typeAssertions !== false)
+    if (Option.fromUndefined(checks.typeAssertions).getOr(true))
       assertions.push({
         selector: 'TSAsExpression, TSTypeAssertion',
         message: '禁止类型断言，请使用显式类型或控制流收窄。',
       })
-    if (checks.definiteAssignmentAssertions !== false)
+    if (Option.fromUndefined(checks.definiteAssignmentAssertions).getOr(true))
       assertions.push({
         selector:
           'PropertyDefinition[definite=true], AccessorProperty[definite=true], VariableDeclarator[definite=true]',
         message: '禁止确定赋值断言 !，请在读取前完成初始化。',
       })
     const restrictedSyntax: RestrictedSelector[] = []
-    if (checks.typePredicates !== false)
+    if (Option.fromUndefined(checks.typePredicates).getOr(true))
       restrictedSyntax.push({
         selector: 'TSTypePredicate',
         message: '禁止类型谓词 is；类型判断使用 instanceof 或结构化解析。',
       })
-    if (checks.optionalParameters !== false)
+    if (Option.fromUndefined(checks.optionalParameters).getOr(true))
       restrictedSyntax.push({
         selector: 'Identifier[optional=true]',
         message: '禁止可选形参；缺省语义经 Option 或显式重载表达。',
       })
-    if (checks.optionalMembers !== false)
+    if (Option.fromUndefined(checks.optionalMembers).getOr(true))
       restrictedSyntax.push({
         selector: 'TSPropertySignature[optional=true], TSMethodSignature[optional=true]',
         message: '禁止可选成员；可空语义经 Option 字段表达。',
       })
-    if (checks.undefinedTypes !== false)
+    if (Option.fromUndefined(checks.undefinedTypes).getOr(true))
       restrictedSyntax.push({
         selector: 'TSUndefinedKeyword',
         message: '类型注解禁止 undefined；可空语义经 Option 包装表达。',
       })
-    if (checks.readonlyFields !== false)
+    if (Option.fromUndefined(checks.readonlyFields).getOr(true))
       restrictedSyntax.push({
         selector:
           'PropertyDefinition[accessibility!="private"][readonly!=true], TSParameterProperty[accessibility!="private"][readonly!=true]',
         message: '可变状态必须私有；对外字段必须只读。',
       })
-    if (checks.readonlyInputs !== false) {
+    if (Option.fromUndefined(checks.readonlyInputs).getOr(true)) {
       restrictedSyntax.push({
         selector:
           ':matches(FunctionExpression, ArrowFunctionExpression, TSMethodSignature, TSFunctionType) > Identifier.params > TSTypeAnnotation > TSArrayType',
@@ -219,7 +221,7 @@ export class StaticOop {
         message: '集合输入必须使用 ReadonlyArray、ReadonlyMap 或 ReadonlySet。',
       })
     }
-    if (checks.topLevel !== false) {
+    if (Option.fromUndefined(checks.topLevel).getOr(true)) {
       restrictedSyntax.push({
         selector:
           'Program > :not(ImportDeclaration):not(ClassDeclaration):not(TSInterfaceDeclaration):not(TSEnumDeclaration):not(TSTypeAliasDeclaration):not(ExportNamedDeclaration)' +
@@ -234,7 +236,7 @@ export class StaticOop {
         message: '禁止顶层变量声明，包括导出的变量。',
       })
     }
-    if (checks.standaloneFunctions !== false)
+    if (Option.fromUndefined(checks.standaloneFunctions).getOr(true))
       restrictedSyntax.push({
         selector: allowDefaultFunction
           ? 'FunctionDeclaration:not(ExportDefaultDeclaration > FunctionDeclaration)'

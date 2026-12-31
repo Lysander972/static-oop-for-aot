@@ -13,9 +13,7 @@ export class ArrayEdit {
   /** Replay writes from the declaration that owns the array, including a chained copy. */
   public static storage(value: ts.Expression, checker: ts.TypeChecker): ts.Expression {
     if (ts.isIdentifier(value)) {
-      const binding: Option<ts.Declaration> = Option.fromUndefined(
-        checker.getSymbolAtLocation(value)?.valueDeclaration,
-      )
+      const binding: Option<ts.Declaration> = Expression.declaration(value, checker)
       if (
         binding.isSome() &&
         ts.isParameter(binding.value) &&
@@ -38,7 +36,7 @@ export class ArrayEdit {
     return ts.isVariableDeclaration(source.parent) ? source : value
   }
 
-  public static rest(value: ts.Expression): ReturnType<Option<RestBinding>['toUndefined']> {
+  public static rest(value: ts.Expression): Option<RestBinding> {
     const binding: ts.Node = value.parent
     if (
       !ts.isBindingElement(binding) ||
@@ -46,22 +44,27 @@ export class ArrayEdit {
       binding.name !== value ||
       !ts.isArrayBindingPattern(binding.parent)
     )
-      return
+      return Option.None()
     const owner: ts.Node = binding.parent.parent
     if (ts.isVariableDeclaration(owner) || ts.isParameter(owner))
-      return { owner, offset: binding.parent.elements.indexOf(binding) }
+      return Option.Some({ owner, offset: binding.parent.elements.indexOf(binding) })
+    return Option.None()
   }
 
   /** @fallback Rest bindings use the original declaration, other values use their immediate parent. */
-  public static block(value: ts.Expression): ReturnType<Option<ts.BlockLike>['toUndefined']> {
-    const owner: ts.Node = ArrayEdit.rest(value)?.owner ?? value.parent
+  public static block(value: ts.Expression): Option<ts.BlockLike> {
+    const owner: ts.Node = ArrayEdit.rest(value).mapOr(
+      value.parent,
+      (rest: RestBinding): ts.Node => rest.owner,
+    )
     if (ts.isParameter(owner) && isFunctionLikeDeclaration(owner.parent)) {
       const body: Option<ts.ConciseBody> = Option.fromUndefined(owner.parent.body)
-      if (body.isSome() && ts.isBlock(body.value)) return body.value
+      if (body.isSome() && ts.isBlock(body.value)) return Option.Some(body.value)
     }
-    if (!ts.isVariableDeclaration(owner)) return
+    if (!ts.isVariableDeclaration(owner)) return Option.None()
     const block: ts.Node = owner.parent.parent.parent
-    if (ts.isBlock(block) || ts.isSourceFile(block)) return block
+    if (ts.isBlock(block) || ts.isSourceFile(block)) return Option.Some(block)
+    return Option.None()
   }
 
   /** Mutating methods return the receiver, whereas slice and map return a separate array. */
@@ -101,35 +104,40 @@ export class ArrayEdit {
     else if (method === 'fill') {
       const fill: Option<ts.Expression> = Option.fromUndefined(args[0])
       if (fill.isNone()) return false
-      const bounds: ReturnType<typeof Expression.number>[] = args
+      const bounds: Option<number>[] = args
         .slice(1)
-        .map(
-          (arg: ts.Expression): ReturnType<Option<number>['toUndefined']> =>
-            Expression.number(arg, checker),
-        )
-      if (
-        bounds.some((n: ReturnType<Option<number>['toUndefined']>): boolean =>
-          Option.fromUndefined(n).isNone(),
-        )
+        .map((arg: ts.Expression): Option<number> => Expression.number(arg, checker))
+      if (bounds.some((n: Option<number>): boolean => n.isNone())) return false
+      const first: Option<number> = Expression.item(bounds, 0).flatMap(
+        (n: Option<number>): Option<number> => n,
       )
-        return false
-      state.fill(read(fill.value), bounds[0], bounds[1])
+      const last: Option<number> = Expression.item(bounds, 1).flatMap(
+        (n: Option<number>): Option<number> => n,
+      )
+      if (first.isNone()) state.fill(read(fill.value))
+      else if (last.isNone()) state.fill(read(fill.value), first.value)
+      else state.fill(read(fill.value), first.value, last.value)
     } else if (method === 'copyWithin') {
-      const offsets: ReturnType<typeof Expression.number>[] = args.map(
-        (arg: ts.Expression): ReturnType<Option<number>['toUndefined']> =>
-          Expression.number(arg, checker),
+      const offsets: Option<number>[] = args.map(
+        (arg: ts.Expression): Option<number> => Expression.number(arg, checker),
       )
-      const start: Option<number> = Option.fromUndefined(offsets[1])
-      const target: Option<number> = Option.fromUndefined(offsets[0])
+      const start: Option<number> = Expression.item(offsets, 1).flatMap(
+        (n: Option<number>): Option<number> => n,
+      )
+      const target: Option<number> = Expression.item(offsets, 0).flatMap(
+        (n: Option<number>): Option<number> => n,
+      )
       if (
         target.isNone() ||
         start.isNone() ||
-        offsets.some((n: ReturnType<Option<number>['toUndefined']>): boolean =>
-          Option.fromUndefined(n).isNone(),
-        )
+        offsets.some((n: Option<number>): boolean => n.isNone())
       )
         return false
-      state.copyWithin(target.value, start.value, offsets[2])
+      const end: Option<number> = Expression.item(offsets, 2).flatMap(
+        (n: Option<number>): Option<number> => n,
+      )
+      if (end.isNone()) state.copyWithin(target.value, start.value)
+      else state.copyWithin(target.value, start.value, end.value)
     } else return false
     return true
   }
@@ -138,59 +146,58 @@ export class ArrayEdit {
     call: ts.CallExpression,
     size: number,
     checker: ts.TypeChecker,
-  ): ReturnType<Option<ArrayEdit>['toUndefined']> {
-    const bound = (
-      arg: ts.VariableDeclaration['initializer'],
-      omitted: number,
-    ): ReturnType<Option<number>['toUndefined']> => {
-      if (typeof arg === 'undefined') return omitted
-      const n: Option<number> = Option.fromUndefined(Expression.number(arg, checker))
-      if (n.isNone()) return
+  ): Option<ArrayEdit> {
+    const bound = (arg: Option<ts.Expression>, omitted: number): Option<number> => {
+      if (arg.isNone()) return Option.Some(omitted)
+      const n: Option<number> = Expression.number(arg.value, checker)
+      if (n.isNone()) return Option.None()
       const offset: number = Math.trunc(n.value)
-      return offset < 0 ? Math.max(0, size + offset) : Math.min(size, offset)
+      return Option.Some(offset < 0 ? Math.max(0, size + offset) : Math.min(size, offset))
     }
-    const start: Option<number> = Option.fromUndefined(bound(call.arguments[0], 0))
-    const end: Option<number> = Option.fromUndefined(bound(call.arguments[1], size))
-    if (start.isNone() || end.isNone()) return
-    return new ArrayEdit(start.value, Math.max(0, end.value - start.value), [])
+    const start: Option<number> = bound(Expression.item(call.arguments, 0), 0)
+    const end: Option<number> = bound(Expression.item(call.arguments, 1), size)
+    if (start.isNone() || end.isNone()) return Option.None()
+    return Option.Some(new ArrayEdit(start.value, Math.max(0, end.value - start.value), []))
   }
 
   public static read(
     call: ts.CallExpression,
     size: number,
     checker: ts.TypeChecker,
-  ): ReturnType<Option<ArrayEdit>['toUndefined']> {
-    if (!ts.isPropertyAccessExpression(call.expression)) return
+  ): Option<ArrayEdit> {
+    if (!ts.isPropertyAccessExpression(call.expression)) return Option.None()
     const args: ts.NodeArray<ts.Expression> = call.arguments
-    if (call.expression.name.text === 'splice' && args.slice(0, 2).some(ts.isSpreadElement)) return
+    if (call.expression.name.text === 'splice' && args.slice(0, 2).some(ts.isSpreadElement))
+      return Option.None()
     switch (call.expression.name.text) {
       case 'push':
-        return new ArrayEdit(size, 0, args)
+        return Option.Some(new ArrayEdit(size, 0, args))
       case 'unshift':
-        return new ArrayEdit(0, 0, args)
+        return Option.Some(new ArrayEdit(0, 0, args))
       case 'pop':
-        return new ArrayEdit(Math.max(0, size - 1), Math.min(1, size), [])
+        return Option.Some(new ArrayEdit(Math.max(0, size - 1), Math.min(1, size), []))
       case 'shift':
-        return new ArrayEdit(0, Math.min(1, size), [])
+        return Option.Some(new ArrayEdit(0, Math.min(1, size), []))
       case 'splice': {
-        const position: Option<ts.Expression> = Option.fromUndefined(args[0])
-        if (position.isNone()) return new ArrayEdit(0, 0, [])
-        const offset: Option<number> = Option.fromUndefined(
-          Expression.number(position.value, checker),
-        )
-        if (offset.isNone()) return
+        const position: Option<ts.Expression> = Expression.item(args, 0)
+        if (position.isNone()) return Option.Some(new ArrayEdit(0, 0, []))
+        const offset: Option<number> = Expression.number(position.value, checker)
+        if (offset.isNone()) return Option.None()
         const index: number = Math.trunc(offset.value)
         const start: number = index < 0 ? Math.max(size + index, 0) : Math.min(index, size)
-        const amount: Option<ts.Expression> = Option.fromUndefined(args[1])
-        if (amount.isNone()) return new ArrayEdit(start, size - start, [])
-        const count: Option<number> = Option.fromUndefined(Expression.number(amount.value, checker))
-        if (count.isNone()) return
-        return new ArrayEdit(
-          start,
-          Math.max(0, Math.min(size - start, Math.trunc(count.value))),
-          args.slice(2),
+        const amount: Option<ts.Expression> = Expression.item(args, 1)
+        if (amount.isNone()) return Option.Some(new ArrayEdit(start, size - start, []))
+        const count: Option<number> = Expression.number(amount.value, checker)
+        if (count.isNone()) return Option.None()
+        return Option.Some(
+          new ArrayEdit(
+            start,
+            Math.max(0, Math.min(size - start, Math.trunc(count.value))),
+            args.slice(2),
+          ),
         )
       }
     }
+    return Option.None()
   }
 }

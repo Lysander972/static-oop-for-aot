@@ -28,8 +28,7 @@ export class StaticDispatch {
     if (ts.isDecorator(node))
       return !TypeInformation.isThrows(
         node,
-        (local: ts.Identifier): ts.Symbol['valueDeclaration'] =>
-          checker().getSymbolAtLocation(local)?.declarations?.[0],
+        (local: ts.Identifier): Option<ts.Node> => Expression.throwsLocal(local, checker()),
       )
     if (ts.isClassExpression(node)) return true
     if (
@@ -45,9 +44,7 @@ export class StaticDispatch {
         return (
           ts.isIdentifier(node.parent.expression) && node.parent.expression.text === 'globalThis'
         )
-      const declaration: Option<ts.Declaration> = Option.fromUndefined(
-        checker().getSymbolAtLocation(node)?.valueDeclaration,
-      )
+      const declaration: Option<ts.Declaration> = Expression.declaration(node, checker())
       return declaration.isNone() || declaration.value.getSourceFile().isDeclarationFile
     }
     if (
@@ -76,11 +73,13 @@ export class StaticDispatch {
       const type: ts.Type = checker().getTypeAtLocation(node.expression)
       return (
         type.getConstructSignatures().length > 0 ||
-        ['ObjectConstructor', 'SymbolConstructor', 'Reflect'].includes(type.getSymbol()?.name ?? '')
+        ['ObjectConstructor', 'SymbolConstructor', 'Reflect'].includes(
+          Expression.typeSymbol(type).mapOr('', (symbol: ts.Symbol): string => symbol.name),
+        )
       )
     }
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
-      const key: ts.Node = node.propertyName ?? node.name
+      const key: ts.Node = Option.fromUndefined<ts.Node>(node.propertyName).getOr(node.name)
       const binding: ts.Node = node.parent.parent
       const initial: Option<ts.Expression> = ts.isVariableDeclaration(binding)
         ? Option.fromUndefined(binding.initializer)
@@ -132,20 +131,24 @@ export class StaticDispatch {
       !StaticDispatch.memberNeedsReceiver(member.expression, key.text, checker)
     )
       return false
-    const supplied: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
+    const supplied: Option<ts.Expression> = Expression.item(call.arguments, 0)
     if (supplied.isNone()) return true
-    const signature: Option<ts.Signature> = Option.fromUndefined(fn.getCallSignatures()[0])
-    const method: ts.Signature['declaration'] = signature.toUndefined()?.declaration
-    const self: Option<ts.Symbol> = Option.fromUndefined(signature.toUndefined()?.thisParameter)
+    const signature: Option<ts.Signature> = Expression.item(fn.getCallSignatures(), 0)
+    const method: Option<ts.Node> = signature.flatMap(
+      (item: ts.Signature): Option<ts.Node> => Option.fromUndefined(item.declaration),
+    )
+    const self: Option<ts.Symbol> = signature.flatMap(
+      (item: ts.Signature): Option<ts.Symbol> => Option.fromUndefined(item.thisParameter),
+    )
     let contract: ts.Type = checker.getTypeAtLocation(member.expression)
     if (self.isSome()) contract = checker.getTypeOfSymbolAtLocation(self.value, member)
     else if (
-      typeof method !== 'undefined' &&
-      ts.isMethodDeclaration(method) &&
-      ts.isClassLike(method.parent) &&
-      (ts.getCombinedModifierFlags(method) & ts.ModifierFlags.Static) === 0
+      method.isSome() &&
+      ts.isMethodDeclaration(method.value) &&
+      ts.isClassLike(method.value.parent) &&
+      (ts.getCombinedModifierFlags(method.value) & ts.ModifierFlags.Static) === 0
     ) {
-      const name: Option<ts.Identifier> = Option.fromUndefined(method.parent.name)
+      const name: Option<ts.Identifier> = Option.fromUndefined(method.value.parent.name)
       if (name.isSome()) contract = checker.getTypeAtLocation(name.value)
     }
     return !checker.isTypeAssignableTo(checker.getTypeAtLocation(supplied.value), contract)
@@ -195,8 +198,15 @@ export class StaticDispatch {
     const original: ts.Expression = Expression.constant(receiver, checker)
     const owner: ts.Type = Expression.constraint(checker.getTypeAtLocation(original), checker)
     if (StaticDispatch.needsReceiver(owner, key)) return true
-    const symbol: Option<ts.Symbol> = Option.fromUndefined(owner.getProperty(key))
-    if (symbol.isNone() || symbol.value.declarations?.some(ts.isPropertySignature) !== true)
+    const symbol: Option<ts.Symbol> = Expression.property(owner, key)
+    if (
+      symbol.isNone() ||
+      !Expression.declarations(symbol.value).mapOr(
+        false,
+        (declarations: readonly ts.Declaration[]): boolean =>
+          declarations.some(ts.isPropertySignature),
+      )
+    )
       return false
     const callback: ts.Type = checker
       .getTypeOfSymbolAtLocation(symbol.value, original)
@@ -212,16 +222,19 @@ export class StaticDispatch {
 
   /** @fallback An unresolved property has no methods to inspect. */
   private static needsReceiver(owner: ts.Type, key: string): boolean {
-    const symbol: Option<ts.Symbol> = Option.fromUndefined(owner.getProperty(key))
-    for (const method of symbol.toUndefined()?.declarations ?? []) {
+    const symbol: Option<ts.Symbol> = Expression.property(owner, key)
+    for (const method of symbol.flatMap(Expression.declarations).getOr([])) {
       if (!ts.isMethodDeclaration(method) && !ts.isMethodSignature(method)) continue
-      const receiver: Option<ts.ParameterDeclaration> = Option.fromUndefined(method.parameters[0])
+      const receiver: Option<ts.ParameterDeclaration> = Expression.item(method.parameters, 0)
       if (
         receiver.isSome() &&
         ts.isIdentifier(receiver.value.name) &&
         receiver.value.name.text === 'this'
       )
-        return receiver.value.type?.kind !== ts.SyntaxKind.VoidKeyword
+        return !Option.fromUndefined(receiver.value.type).mapOr(
+          false,
+          (annotation: ts.TypeNode): boolean => annotation.kind === ts.SyntaxKind.VoidKeyword,
+        )
       // Constructor interfaces describe static APIs as method signatures.
       if (ts.isMethodSignature(method)) return owner.getConstructSignatures().length === 0
       if (
@@ -231,18 +244,18 @@ export class StaticDispatch {
         return true
       const body: Option<ts.ConciseBody> = Option.fromUndefined(method.body)
       if (body.isNone()) continue
-      const uses = (node: ts.Node): ReturnType<typeof ts.forEachChild<true>> => {
+      const uses = (node: ts.Node): boolean => {
         if (node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword)
           return true
-        if (ts.isClassLike(node) || (ts.isFunctionLike(node) && !ts.isArrowFunction(node))) return
-        return ts.forEachChild(node, uses)
+        if (ts.isClassLike(node) || (ts.isFunctionLike(node) && !ts.isArrowFunction(node)))
+          return false
+        return Option.fromUndefined(
+          ts.forEachChild(node, (child: ts.Node): boolean => uses(child)),
+        ).getOr(false)
       }
       return (
-        uses(body.value) === true ||
-        method.parameters.some(
-          (parameter: ts.ParameterDeclaration): ReturnType<Option<boolean>['toUndefined']> =>
-            uses(parameter),
-        )
+        uses(body.value) ||
+        method.parameters.some((parameter: ts.ParameterDeclaration): boolean => uses(parameter))
       )
     }
     return false
@@ -273,7 +286,10 @@ export class StaticDispatch {
       return (
         type.getConstructSignatures().length > 0 ||
         type.getCallSignatures().length > 0 ||
-        type.getSymbol()?.name === 'Function' ||
+        Expression.typeSymbol(type).mapOr(
+          false,
+          (symbol: ts.Symbol): boolean => symbol.name === 'Function',
+        ) ||
         (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0
       )
     const global: string = ts.isIdentifier(owner)
@@ -283,25 +299,32 @@ export class StaticDispatch {
           owner.expression.text === 'globalThis'
         ? owner.name.text
         : ''
-    const symbol: Option<string> = Option.fromUndefined(type.getSymbol()?.name)
+    const symbol: Option<string> = Expression.typeSymbol(type).map(
+      (item: ts.Symbol): string => item.name,
+    )
     if (name === 'hasInstance')
-      return global === 'Symbol' || symbol.toUndefined() === 'SymbolConstructor'
+      return (
+        global === 'Symbol' ||
+        symbol.mapOr(false, (item: string): boolean => item === 'SymbolConstructor')
+      )
     return (
       global === 'Object' ||
       global === 'Reflect' ||
-      symbol.toUndefined() === 'ObjectConstructor' ||
-      symbol.toUndefined() === 'Reflect'
+      symbol.mapOr(false, (item: string): boolean => item === 'ObjectConstructor') ||
+      symbol.mapOr(false, (item: string): boolean => item === 'Reflect')
     )
   }
 
   private static fixedBase(expression: ts.Expression, checker: ts.TypeChecker): boolean {
     const base: ts.Expression = Expression.memberExpression(expression)
     if (!ts.isIdentifier(base) && !ts.isPropertyAccessExpression(base)) return false
-    let symbol: ReturnType<ts.TypeChecker['getSymbolAtLocation']> =
-      checker.getSymbolAtLocation(base)
-    if (typeof symbol !== 'undefined' && (symbol.flags & ts.SymbolFlags.Alias) !== 0)
-      symbol = checker.getAliasedSymbol(symbol)
-    const declaration: Option<ts.Declaration> = Option.fromUndefined(symbol?.valueDeclaration)
+    const found: Option<ts.Symbol> = Expression.symbol(base, checker)
+    if (found.isNone()) return true
+    const symbol: ts.Symbol =
+      (found.value.flags & ts.SymbolFlags.Alias) !== 0
+        ? checker.getAliasedSymbol(found.value)
+        : found.value
+    const declaration: Option<ts.Declaration> = Option.fromUndefined(symbol.valueDeclaration)
     // Syntax-only linting cannot resolve imported classes.
     return (
       declaration.isNone() ||

@@ -28,6 +28,28 @@ function lint(source, settings = {}) {
   return linter.verify(source, staticOop({ typed: false, ...settings }), 'sample.ts')
 }
 
+test('increment and decrement operators are rejected in every position', () => {
+  const text = [
+    'class C { public static f(limit: number): void {',
+    '  let n: number = 0',
+    '  n++',
+    '  ++n',
+    '  n--',
+    '  --n',
+    '  for (let i: number = 0; i < limit; i++) n += 1',
+    '  for (let i: number = limit; i >= 0; i--) n -= 1',
+    '  n += 1',
+    '  n -= 1',
+    '} }',
+  ].join('\n')
+  for (const settings of [{}, { rules: 'all' }]) {
+    const result = lint(text, settings)
+    assert.deepEqual(result.filter(m => m.ruleId === 'no-plusplus').map(m => [m.line, m.severity]),
+      [[3, 2], [4, 2], [5, 2], [6, 2], [7, 2], [8, 2]])
+  }
+  assert.deepEqual(lint(text, { rules: { 'no-plusplus': false } }).filter(m => m.ruleId === 'no-plusplus'), [])
+})
+
 test('strict equality includes null checks and exported variables obey top-level restrictions', () => {
   const text = [
     'const local: number = 1',
@@ -230,7 +252,7 @@ test('one flat config reports type, catch, throws, index and Option violations',
   assert.deepEqual(select('no-redundant-option').map(d => d.message),
     ['fixed','constant','name'].map(name => '字段 ' + name + ' 的所有写入均有值，移除 Option 包装。'))
   assert.deepEqual(select('no-redundant-nullable').map(d => d.message), ['字段 id 的所有写入均有值，移除可空标注。'])
-  assert.deepEqual(select('list-subscript').map(d => file.text.split('\n')[d.line-1].trim()), ['export const byId = lookup[0]'])
+  assert.deepEqual(select('list-subscript'), [])
   assert.ok(select('nominal-class').length > 0)
   assert.ok(select('catch-dispatch', lint('try { load() } catch (e) { throw e }')).length === 1)
 })

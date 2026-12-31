@@ -12,15 +12,15 @@ export class TypeInformation {
     )
   }
 
-  public static isObjectMethod(method: ts.Signature['declaration'], name: string): boolean {
+  public static isObjectMethod(method: Option<ts.Node>, name: string): boolean {
     return (
-      typeof method !== 'undefined' &&
-      ts.isMethodSignature(method) &&
-      ts.isIdentifier(method.name) &&
-      method.name.text === name &&
-      ts.isInterfaceDeclaration(method.parent) &&
-      method.parent.name.text === 'ObjectConstructor' &&
-      method.getSourceFile().isDeclarationFile
+      method.isSome() &&
+      ts.isMethodSignature(method.value) &&
+      ts.isIdentifier(method.value.name) &&
+      method.value.name.text === name &&
+      ts.isInterfaceDeclaration(method.value.parent) &&
+      method.value.parent.name.text === 'ObjectConstructor' &&
+      method.value.getSourceFile().isDeclarationFile
     )
   }
 
@@ -55,7 +55,7 @@ export class TypeInformation {
   /** @fallback An unaliased import uses its exported name. */
   public static isThrows(
     node: ts.Decorator,
-    bindingOf: (identifier: ts.Identifier) => ReturnType<Option<ts.Node>['toUndefined']>,
+    bindingOf: (identifier: ts.Identifier) => Option<ts.Node>,
   ): boolean {
     if (!ts.isMethodDeclaration(node.parent) || !ts.isCallExpression(node.expression)) return false
     const callee: ts.LeftHandSideExpression = node.expression.expression
@@ -64,13 +64,13 @@ export class TypeInformation {
       return false
     const local: ts.Expression = ts.isPropertyAccessExpression(callee) ? callee.expression : callee
     if (!ts.isIdentifier(local)) return false
-    const binding: Option<ts.Node> = Option.fromUndefined(bindingOf(local))
+    const binding: Option<ts.Node> = bindingOf(local)
     if (binding.isNone()) return false
     let clause: ts.ImportClause
     if (
       named &&
       ts.isImportSpecifier(binding.value) &&
-      (binding.value.propertyName ?? binding.value.name).text === 'throws' &&
+      Option.fromUndefined(binding.value.propertyName).getOr(binding.value.name).text === 'throws' &&
       !binding.value.isTypeOnly
     )
       clause = binding.value.parent.parent
@@ -91,7 +91,8 @@ export class TypeInformation {
       .createProgram([file.fileName], options, {
         ...host,
         getSourceFile(name: string): ReturnType<ts.CompilerHost['getSourceFile']> {
-          return name === file.fileName ? file : undefined
+          if (name === file.fileName) return file
+          return undefined
         },
       })
       .getTypeChecker()

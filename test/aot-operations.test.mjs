@@ -14,7 +14,7 @@ test('generated method identity and explicit receiver matrix', () => {
     ['construct','new()=>T','new()=>T'],
     ['returnedSet','()=>Set<T>','()=>ReadonlySet<T>'],
     ['promise','Promise<T>','Promise<T>'],
-    ['index','Record<string,T>','Record<string,T>'],
+    ['holder','Holder<T>','Holder<T>'],
     ['recursive','Chain<T>','Chain<T>'],
     ['getter','Container<T>','Container<T>'],
     ['method','Reader<T>','Reader<T>'],
@@ -44,7 +44,7 @@ test('generated method identity and explicit receiver matrix', () => {
     'class B extends A {private readonly x:number=2;public override run():number{return this.x}}',
     'interface Data {data:number} interface Runner {run():number} interface Slot {run:()=>number} interface View {readonly run:()=>number}',
     'interface Chain<T>{readonly value:T;readonly next:Chain<T>} interface Container<T>{get value():T}',
-    'interface Reader<T>{read():T} interface Phantom<T>{readonly name:string}',
+    'interface Reader<T>{read():T} interface Phantom<T>{readonly name:string} interface Holder<T>{readonly value:T}',
   ])
 })
 

@@ -25,12 +25,12 @@ export class SignatureImplementations {
       this.program.isSourceFileDefaultLibrary(contract.getSourceFile())
     )
       return
-    let values: ReturnType<Option<Set<ts.Declaration>>['toUndefined']> =
-      this.implementations.get(contract)
-    if (typeof values === 'undefined') {
+    const found: Option<Set<ts.Declaration>> = Expression.lookup(this.implementations, contract)
+    let values: Set<ts.Declaration>
+    if (found.isNone()) {
       values = new Set()
       this.implementations.set(contract, values)
-    }
+    } else values = found.value
     values.add(implementation)
   }
 
@@ -42,8 +42,8 @@ export class SignatureImplementations {
       for (const property of parent.getProperties()) {
         const member: Option<ts.Symbol> = Option.fromUndefined(concrete.getProperty(property.name))
         if (member.isNone() || member.value === property) continue
-        for (const signature of property.declarations ?? [])
-          for (const implementation of member.value.declarations ?? [])
+        for (const signature of Expression.declarations(property).getOr([]))
+          for (const implementation of Expression.declarations(member.value).getOr([]))
             this.link(signature, implementation)
       }
       for (const signature of parent.getCallSignatures()) {
@@ -56,8 +56,8 @@ export class SignatureImplementations {
           if (implementation.isSome()) this.link(contractDeclaration.value, implementation.value)
         }
       }
-      const owner: Option<ts.Declaration> = Option.fromUndefined(
-        concrete.getSymbol()?.valueDeclaration,
+      const owner: Option<ts.Declaration> = Expression.typeSymbol(concrete).flatMap(
+        (symbol: ts.Symbol): Option<ts.Declaration> => Option.fromUndefined(symbol.valueDeclaration),
       )
       if (owner.isSome() && ts.isClassLike(owner.value))
         for (const signature of parent.getConstructSignatures()) {
@@ -77,9 +77,7 @@ export class SignatureImplementations {
           : ts.isElementAccessExpression(left)
             ? left.argumentExpression
             : left
-        const declaration: Option<ts.Declaration> = Option.fromUndefined(
-          checker.getSymbolAtLocation(name)?.valueDeclaration,
-        )
+        const declaration: Option<ts.Declaration> = Expression.declaration(name, checker)
         if (
           declaration.isSome() &&
           (ts.isPropertyDeclaration(declaration.value) ||
@@ -131,7 +129,10 @@ export class SignatureImplementations {
     if (!this.indexed) this.index()
     const seen: Set<ts.Declaration> = new Set([declaration])
     for (const current of seen)
-      for (const next of this.implementations.get(current) ?? []) seen.add(next)
+      for (const next of Expression.lookup(this.implementations, current).getOr(
+        new Set<ts.Declaration>(),
+      ))
+        seen.add(next)
     seen.delete(declaration)
     return [...seen]
   }
@@ -147,7 +148,7 @@ export class SignatureImplementations {
     )
       return values
     if (!this.indexed) this.index()
-    for (const write of this.writes.get(declaration) ?? []) {
+    for (const write of Expression.lookup(this.writes, declaration).getOr([])) {
       const statement: ts.Node = write.parent
       const block: ts.Node = statement.parent
       const direct: boolean =
@@ -167,8 +168,10 @@ export class SignatureImplementations {
           const assigned: ts.Expression = this.value(left.expression)
           if (
             receiver !== assigned &&
-            this.checker.getSymbolAtLocation(receiver) !==
-              this.checker.getSymbolAtLocation(assigned)
+            !SignatureImplementations.sameSymbol(
+              Expression.symbol(receiver, this.checker),
+              Expression.symbol(assigned, this.checker),
+            )
           )
             continue
         }
@@ -189,19 +192,18 @@ export class SignatureImplementations {
       ? access.name
       : access.argumentExpression
     const symbol: Option<ts.Symbol> = Option.fromUndefined(this.checker.getSymbolAtLocation(name))
-    const actual: Option<ts.Symbol> = Option.fromUndefined(
+    const actual: Option<ts.Symbol> =
       receiver !== access.expression && symbol.isSome()
-        ? this.checker.getTypeAtLocation(receiver).getProperty(symbol.value.name)
-        : symbol.toUndefined(),
-    )
-    return this.declarations(actual.toUndefined())
+        ? Expression.property(this.checker.getTypeAtLocation(receiver), symbol.value.name)
+        : symbol
+    return this.declarations(actual)
   }
 
   /** @fallback Unresolved members supply no declarations. */
-  public declarations(
-    symbol: ReturnType<ts.TypeChecker['getSymbolAtLocation']>,
-  ): readonly ts.Declaration[] {
-    const members: ts.Declaration[] = symbol?.declarations ?? []
+  public declarations(symbol: Option<ts.Symbol>): readonly ts.Declaration[] {
+    const members: readonly ts.Declaration[] = symbol
+      .flatMap(Expression.declarations)
+      .getOr([])
     const resolved: Set<ts.Declaration> = new Set<ts.Declaration>()
     for (const member of members) {
       resolved.add(member)
@@ -215,5 +217,10 @@ export class SignatureImplementations {
         for (const candidate of this.resolve(member)) resolved.add(candidate)
     }
     return [...resolved]
+  }
+
+  private static sameSymbol(left: Option<ts.Symbol>, right: Option<ts.Symbol>): boolean {
+    if (left.isNone() && right.isNone()) return true
+    return left.isSome() && right.isSome() && left.value === right.value
   }
 }

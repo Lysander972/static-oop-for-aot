@@ -3,6 +3,7 @@ import ts from 'typescript'
 import { relative, resolve } from 'node:path'
 import type { Rule, Linter, Scope } from 'eslint'
 import { AccessRules } from '../rules/AccessRules.js'
+import { ReadConvergence } from '../rules/ReadConvergence.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
 import { FallbackRule } from '../rules/FallbackRule.js'
 import { FieldPresence } from '../rules/FieldPresence.js'
@@ -81,6 +82,7 @@ export interface PluginRules {
   readonly 'catch-dispatch': Rule.RuleModule
   readonly 'require-fallback-reason': Rule.RuleModule
   readonly 'list-subscript': Rule.RuleModule
+  readonly 'read-convergence': Rule.RuleModule
   readonly 'checked-exceptions': Rule.RuleModule
   readonly 'no-redundant-throws': Rule.RuleModule
   readonly 'no-redundant-option': Rule.RuleModule
@@ -157,6 +159,7 @@ export class StaticOopPlugin {
         const listeners: Map<string, (node: Rule.Node) => void> = new Map()
         for (const { selector, message } of restrictions)
           listeners.set(selector, (node: Rule.Node): void => context.report({ node, message }))
+        // eslint-disable-next-line static-oop/no-reflection -- ESLint RuleListener 需要选择器键对象
         return Object.fromEntries(listeners)
       },
     }
@@ -167,7 +170,7 @@ export class StaticOopPlugin {
   private static importBinding(
     context: Rule.RuleContext,
     local: ts.Identifier,
-  ): ts.Symbol['valueDeclaration'] {
+  ): Option<ts.Node> {
     const maps: Omit<Services, 'program'> = StaticOopPlugin.maps(context)
     const reference: Rule.Node = maps.tsNodeToESTreeNodeMap.get(local)
     let scope: Option<Scope.Scope> = Option.Some(context.sourceCode.getScope(reference))
@@ -177,19 +180,21 @@ export class StaticOopPlugin {
         const definition: Option<Scope.Definition> = Option.fromUndefined(variable.value.defs[0])
         if (definition.isSome() && definition.value.type === 'ImportBinding') {
           const binding: ts.Node = maps.esTreeNodeToTSNodeMap.get(definition.value.node)
-          if (ts.isImportSpecifier(binding) || ts.isNamespaceImport(binding)) return binding
+          if (ts.isImportSpecifier(binding) || ts.isNamespaceImport(binding))
+            return Option.Some(binding)
         }
-        return
+        return Option.None()
       }
       scope = Option.fromNullable(scope.value.upper)
     }
+    return Option.None()
   }
   public static create(options: Partial<PluginOptions>): Plugin {
     const syntax: SyntaxBundle = StaticOop.syntax(
-      options.topLevelExceptions,
-      options.exportExceptions,
-      options.allowDefaultFunction,
-      options.syntax,
+      Option.fromUndefined(options.topLevelExceptions).getOr(''),
+      Option.fromUndefined(options.exportExceptions).getOr(''),
+      Option.fromUndefined(options.allowDefaultFunction).getOr(false),
+      Option.fromUndefined(options.syntax).getOr({}),
     )
     const perProgram = <T>(
       analyze: (program: ts.Program) => T,
@@ -240,7 +245,10 @@ export class StaticOopPlugin {
             (value: ts.Node): boolean => {
               const ranges: readonly ReviewRange[] = exempt.isSome()
                 ? exempt.value
-                : StaticOopPlugin.ranges(value.getSourceFile(), options.dictionaryTag)
+                : StaticOopPlugin.ranges(
+                    value.getSourceFile(),
+                    Option.fromUndefined(options.dictionaryTag).getOr(''),
+                  )
               if (exempt.isNone()) exempt = Option.Some(ranges)
               return ranges.some(
                 (range: ReviewRange): boolean =>
@@ -249,6 +257,7 @@ export class StaticOopPlugin {
             },
           )
         }
+        // eslint-disable-next-line static-oop/no-reflection -- ESLint RuleListener 需要选择器键对象
         return Object.fromEntries([[selector, check]])
       },
     })
@@ -260,9 +269,13 @@ export class StaticOopPlugin {
             context.cwd,
             resolve(context.cwd, context.filename),
           ).replaceAll('\\', '/')
-          const before: string = options.strict === true
+          const before: string = Option.fromUndefined(options.strict).getOr(false)
             ? ''
-            : Option.fromUndefined(options.baseline?.get(path)).getOr('')
+            : Option.fromUndefined(options.baseline)
+                .flatMap((baseline: ReadonlyMap<string, string>): Option<string> =>
+                  Option.fromUndefined(baseline.get(path)),
+                )
+                .getOr('')
           StaticRules.check(
             source,
             before,
@@ -271,19 +284,25 @@ export class StaticOopPlugin {
             (file: ts.SourceFile): BoundaryContext => {
               const imports: readonly ReviewRange[] =
                 rule === StyleRule.Runtime
-                  ? StaticOopPlugin.ranges(file, options.modulePathTag)
+                  ? StaticOopPlugin.ranges(
+                      file,
+                      Option.fromUndefined(options.modulePathTag).getOr(''),
+                    )
                   : []
               let checker: Option<ts.TypeChecker> = Option.None()
               return {
                 externalInputs:
                   rule === StyleRule.Unknown
-                    ? StaticOopPlugin.ranges(file, options.externalInputTag)
+                    ? StaticOopPlugin.ranges(
+                        file,
+                        Option.fromUndefined(options.externalInputTag).getOr(''),
+                      )
                     : [],
                 isRuntimeReflection: (node: ts.Node): boolean => {
                   if (file === source && ts.isDecorator(node))
                     return !TypeInformation.isThrows(
                       node,
-                      (local: ts.Identifier): ts.Symbol['valueDeclaration'] =>
+                      (local: ts.Identifier): Option<ts.Node> =>
                         StaticOopPlugin.importBinding(context, local),
                     )
                   return AccessRules.isRuntimeReflection(
@@ -320,7 +339,7 @@ export class StaticOopPlugin {
         'nominal-class': typeRule('ClassDeclaration', 'Require a private member or constructor.'),
         'typed-dictionary': typeRule(
           'TSTypeReference, TSIndexSignature',
-          'Require concrete key and value types.',
+          'Reject Record, index signatures, and opaque dictionary types.',
         ),
         'no-type-alias': typeRule('TSTypeAliasDeclaration', 'Reject type aliases.'),
         'no-any': typeRule('TSAnyKeyword', 'Reject explicit any.'),
@@ -347,6 +366,12 @@ export class StaticOopPlugin {
           'Restrict numeric indexing to lists.',
           (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
             AccessRules.listSubscripts(StaticOopPlugin.typed(context), source, report)
+          },
+        ),
+        'read-convergence': StaticOopPlugin.sourceRule(
+          'Require immediate boxing, proven narrowing, or fail-closed nullable inference.',
+          (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+            ReadConvergence.check(StaticOopPlugin.typed(context), source, report)
           },
         ),
         'checked-exceptions': exceptionRule(

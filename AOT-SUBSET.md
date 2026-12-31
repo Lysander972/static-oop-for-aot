@@ -2,7 +2,53 @@
 
 适用范围是使用 `staticOop({ rules: 'all' })` 的 TypeScript 实现文件，含 TSX。使用项目的 TypeScript Program，打开严格类型检查、`noUncheckedIndexedAccess` 和 `exactOptionalPropertyTypes`。TSX 项目提供自己的 JSX 类型。以下规则名省略前缀 `static-oop/`。
 
-**接受条件**为 TypeScript 类型检查通过且完整预设无诊断。每行的接受示例都须同时满足其他行。类型信息、成员来源和调用位置是判定的一部分。保留运行时分派的合法程序可以通过检查。编译器是否能绑定到唯一实现，单独由编译器判断。
+**接受条件**为 TypeScript 类型检查通过、完整预设无诊断，且每个节点与每个解析到的库符号都落在封闭白名单内。未列入即拒绝。解析失败即拒绝。每行的接受示例都须同时满足其他行。类型信息、成员来源和调用位置是判定的一部分。编译器是否能绑定到唯一实现，单独由编译器判断。
+
+## 封闭世界
+
+默认拒绝。语法种类、标准库符号、项目约定库符号构成封闭集合。进入集合之后，再执行后文语义规则。分析器遇到未建模操作直接报错。
+
+判定按 TypeScript 解析到的声明，不按名字字符串。别名、解构、`bind` 之后仍指向同一符号。
+
+### 语法集合
+
+未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、`declare`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。
+
+- 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出。
+- 声明只允许：类方法、构造器、访问器、私有可变字段、公开只读字段、方法内局部变量、局部箭头和函数表达式、`@throws`。
+- 语句只允许：块、`if`、`switch`、`for`、`for...of`、`while`、`do`、`return`、`throw`、`try/catch`、`break`、`continue`、表达式语句、局部声明。
+- 表达式只允许：字面量、标识符、`this`、`super`、具名成员、列表数值下标、调用、`new`、`===`/`!==`、算术与比较、`&&`/`||`、三元、对象与数组字面量、展开、解构、`instanceof`、受约束的 `typeof`、`satisfies`。
+- 类型只允许：`interface`、`enum`、`class`、普通类型参数和约束、只读集合、`Option`、具名业务异常。
+
+### 库符号集合
+
+**默认库允许：**
+
+- `Array` / `ReadonlyArray`：`length`、`push`、`pop`、`shift`、`unshift`、`splice`、`slice`、`map`、`filter`、`forEach`、`concat`、`reverse`、`sort`、`fill`、`copyWithin`、`at`、`find`、`findLast`、`findIndex`、`findLastIndex`、`some`、`every`、`includes`、`indexOf`、`Array.from`
+- 元组与二进制列表：数值下标与 `length`。二进制列表为 `Int8Array`、`Uint8Array`、`Uint8ClampedArray`、`Int16Array`、`Uint16Array`、`Int32Array`、`Uint32Array`、`Float16Array`、`Float32Array`、`Float64Array`、`BigInt64Array`、`BigUint64Array`
+- `Map` / `ReadonlyMap` / `WeakMap` / `ReadonlyWeakMap`：`set`、`get`、`has`、`delete`、`clear`、`forEach`、`entries`
+- `Set` / `ReadonlySet`：`add`、`has`、`delete`、`forEach`
+- `Object.assign`、`Object.is`
+- 函数的 `bind`、`call`、`apply`
+- 迭代协议成员
+
+**约定库允许：**
+
+- `@bloodyowl/boxed`：`Option.fromUndefined`、`fromNullable`、`isSome`、`isNone`、`match`、`tapSome`、`getOr`、`get`
+- `@lilysandros/checked-exceptions`：`CheckedException`、`throws`
+
+默认库与约定库中其余符号一律拒绝。包括 `Object.keys`、`values`、`entries`、`fromEntries`、`hasOwn`、`getOwnPropertyDescriptor`、`getOwnPropertyDescriptors`、`getOwnPropertyNames`、`getOwnPropertySymbols`、`freeze`、`seal`、`preventExtensions`、`isFrozen`、`isSealed`、`isExtensible`、`groupBy`、`Object(...)`、`new Object(...)`、`Reflect`、`Proxy`、`JSON.parse`、`RegExp.exec`、`String.match`、`Array.isArray`、裸 `Error` 构造器、`Function` 构造器。
+
+项目内符号解析到本 Program 的类、接口、枚举、方法、字段，按后文名义类型、写入和接收者规则判定。
+
+### 使用者扩展
+
+使用者可在 `staticOop` 中扩展库白名单，不能靠扩展放开未列入的语法种类。
+
+- 指定库名：该库解析到的导出全部进入白名单。
+- 指定库名及其清单：仅清单中的导出或成员进入白名单。
+
+扩展项与内置集合合并。未写入扩展的库仍按封闭集合拒绝。
 
 ## 声明和类型
 
@@ -12,7 +58,7 @@
 | `named-exports` | 直接导出类、接口、枚举 | 导出变量或单独的命名导出列表 |
 | `nominal-class` | 类声明含 `private` 实例字段或私有构造器 | 仅有静态字段、方法或公开实例字段的类 |
 | `no-inline-object` | 具名接口作声明类型，表达式使用对象字面量 | 在形参、字段、局部变量等声明中内联对象类型 |
-| `typed-dictionary` | `ReadonlyMap<string, Item>` 等明确的键值类型 | 字典的键或值为 `any`、`unknown`、`object`，或直接套入另一字典类型 |
+| `typed-dictionary` | `ReadonlyMap<string, Item>` 等明确的键值类型 | `Record`、索引签名，以及字典的键或值为 `any`、`unknown`、`object`，或直接套入另一字典类型 |
 | `no-type-alias` | 用 `interface` 描述结构，用 `enum` 描述有限值 | `type` 类型别名 |
 | `no-any` | 明确的内部类型 | 显式 `any`。预设另检查不安全的赋值、传参、成员访问、调用和返回 |
 | `no-computed-type` | 普通类型参数和约束 | 条件类型、`infer`、映射类型、模板字面量类型 |
@@ -23,6 +69,8 @@
 
 相等判断统一使用 `===` 和 `!==`。ESLint 的 `eqeqeq` 会拒绝 `==` 和 `!=`，包括与 `null` 比较。
 
+计数和循环步进使用 `+= 1`、`-= 1` 等显式赋值。ESLint 的 `no-plusplus` 会拒绝全部 `++` 和 `--`，包括 `for` 循环的更新表达式。
+
 ## 对象、调用和数组
 
 ### `no-reflection`
@@ -30,7 +78,7 @@
 | 操作 | 接受 | 拒绝 |
 | --- | --- | --- |
 | 类与继承 | 具名类、固定基类、正常重写、`instanceof`、迭代协议 | 类表达式、动态基类、原型操作、反射、代理、自定义 `instanceof`、除受检异常方法装饰器外的装饰器 |
-| 成员访问 | 具名成员、列表数值下标、标准协议成员 | 动态成员名、枚举对象成员、`in`、`delete`、探测成员是否存在（如 `typeof row.id === 'undefined'`、`typeof row.run === 'function'`）、动态构造函数 |
+| 成员访问 | 具名成员、列表数值下标、标准协议成员、`Object.assign`、`Object.is` | 动态成员名、枚举对象成员、`Object.keys`/`values`/`entries`/`fromEntries`/`hasOwn`/`freeze`/`seal`/`preventExtensions`/`isFrozen`/`isSealed`/`isExtensible`/`groupBy`、`Object(...)`、`new Object(...)`、`in`、`delete`、探测成员是否存在（如 `typeof row.id === 'undefined'`、`typeof row.run === 'function'`）、动态构造函数 |
 | 成员写入 | 普通声明字段、setter、可替换的函数值字段 | 替换类或接口方法、将只读函数成员转为可写、对实例追加未声明字段 |
 | 类型转换 | `read(): number` 赋给同名方法或 `readonly read: () => number` | 赋给 `read: () => number`。字段、嵌套容器、工厂返回值、构造签名及函数参数按相应传递方向判定 |
 | 接收者 | `item.read()`、`item.read.bind(item)`、兼容接收者的 `call` 和 `apply`、显式 `this: void` 的独立方法 | 提取普通实例方法独立使用；给依赖接收者的方法传错对象 |
@@ -66,15 +114,19 @@ export class Update {
     const ops: UpdateFunction[] = [put]
     const saved: UpdateFunction[] = ops.slice(-1)
     ops.pop()
-    ops.at(-1)?.(item, { read: (): number => 7 })
-    saved.at(-1)?.(item, { read: (): number => 7 }) // 拒绝，副本仍保存写入函数
+    Option.fromUndefined(ops.at(-1)).tapSome((write: UpdateFunction): void => {
+      write(item, { read: (): number => 7 })
+    })
+    Option.fromUndefined(saved.at(-1)).tapSome((write: UpdateFunction): void => {
+      write(item, { read: (): number => 7 }) // 拒绝，副本仍保存写入函数
+    })
   }
 }
 ```
 
 ### `list-subscript`
 
-数值下标用于数组、元组、支持的二进制列表及其受约束类型。普通字典按键取值。长度为 n 的稠密数组可写入整数下标 0 至 n，下标 n 表示追加。禁止负数、非整数、跳过元素、空洞字面量、按数值长度创建空洞数组及直接扩大长度。
+数值下标用于数组、元组、支持的二进制列表及其受约束类型。字典使用 `Map` 或 `ReadonlyMap` 按键取值。长度为 n 的稠密数组可写入整数下标 0 至 n，下标 n 表示追加。禁止负数、非整数、跳过元素、空洞字面量、按数值长度创建空洞数组及直接扩大长度。
 
 写入按到达该语句的路径判断。若 `flag` 保持不变，`if (flag) xs.push(1)` 之后的 `if (flag) xs[1] = 2` 对初始空数组合法。第二次写入若无条件执行，空数组路径会跳过下标 0，须拒绝。
 
@@ -85,6 +137,10 @@ export class Update {
 `const [first, ...rest] = xs` 在解构时取出首项并复制余下元素。`rest` 从下标 0 开始，长度为 `Math.max(0, xs.length - 1)`。之后修改任一数组不改变另一数组，提前取出的写入函数仍按原身份检查。
 
 `reverse`、`sort`、`fill` 和 `copyWithin` 的返回值与接收数组是同一对象。通过任一引用改变长度或元素会影响另一引用。`slice`、`Array.from`、`map` 和 `concat` 的结果是独立副本。
+
+### `read-convergence`
+
+任何表达式的推断类型含 `null` 或 `undefined` 且该值被消费时，必须在该表达式处立即收敛。消费者包括赋值右侧、常量或变量绑定、实参、返回值、成员接收者，以及其它把该值继续交给后续运算的位置。合法出口是立刻包进 `Option.fromUndefined` 或 `Option.fromNullable`，类型已被证明不含空值，或调用返回确定类型的失败读取。禁止把可空推断直接绑定、返回、传参，也禁止用 `?.`、`??`、非空断言或与 `undefined` 比较来消化缺项。`Option.fromUndefined(xs[0]?.id)` 不够：`xs[0]` 本身已有消费者，必须先装箱。没有消费者的读取不要求装箱：表达式语句里的读取，以及 `=` 左侧的写入目标。`undefined`/`null` 字面量和 `void` 表达式不在本规则内。`for...of` 不在本规则内。装箱后的 `Option` 用 `isSome`、`match`、`tapSome` 或 `getOr` 消费。报告落在最内层尚未收敛的可空源头。
 
 ## 异常和缺值
 
@@ -110,15 +166,15 @@ export class Update {
 | `for (const fn of xs) fn()`、`xs.forEach(fn => fn())`、`m.get(key)?.()` | 仅传播实际调用路径上可能逸出的异常 |
 | 对同一稳定布尔值取反、重复判断或提前返回 | 排除与读取位置互斥的写入，保留可能到达读取位置的写入 |
 | `pop()`、`shift()`、`splice()` | 取出元素时不执行所存函数。调用取出的函数时检查它的异常，后续遍历原数组时排除已删除元素 |
-| `(xs.at(-1) ?? fallback)()` | 有末项的路径执行该元素，空数组路径执行缺值回调。缺值理由和异常声明分别检查 |
+| `Option.fromUndefined(xs.at(-1)).getOr(fallback)()` | 有末项的路径执行该元素，空数组路径执行缺值回调。异常声明检查实际可达的回调 |
 | `const [run = fallback] = xs`、`const {run = fallback} = obj` | 缺项或值为 `undefined` 时求值默认表达式。默认值是函数引用时，调用该函数才传播其异常 |
-| `(...jobs) => jobs[1]?.()` | 按实参和展开元素的传入顺序绑定第 2 个回调。其余回调仅被保存 |
+| `(...jobs) => Option.fromUndefined(jobs[1]).tapSome(fn => fn())` | 按实参和展开元素的传入顺序绑定第 2 个回调。其余回调仅被保存 |
 | `choose(flag)()` | 根据调用时的条件选择可达返回值，第二次调用才执行返回的函数 |
 | `map`、`filter`、`Array.from` 的转换函数 | 转换时检查实际执行的回调。若结果元素本身是函数，在后续调用时再检查该函数。空数组不会执行元素回调 |
 | `Map.set(k, fn)` 后再 `get(key)` | 后写入的相同键覆盖旧值。若进入查询的分支已确定两键不同，排除该写入。提前返回后只分析仍可达的分支 |
 | `some`、`every`、`find`、`findIndex` | 按正向访问顺序到停止点为止检查回调。未知条件合并可达结果，稳定条件的多次读取取同一值 |
 | `findLast`、`findLastIndex` | 按反向访问顺序到停止点为止检查回调。`find` 或 `findLast` 取出函数只表示选中元素，在后续调用选中函数时传播其异常 |
-| `const run = () => xs[0]?.()` | 在调用 run 时读取元素。若先把元素取出再保存，使用取出时的函数。两次独立的 `bind` 产生不同引用 |
+| `const run = () => Option.fromUndefined(xs[0]).tapSome(fn => fn())` | 在调用 run 时读取元素。若先把元素取出再保存，使用取出时的函数。两次独立的 `bind` 产生不同引用 |
 | 遍历期间更新数组 | `forEach` 等数组方法在开始时固定访问上限，访问时读取更新后的元素。`for...of` 还能访问后来追加的元素。删除、覆盖和重排对后续读取生效 |
 | `for (const [key, fn] of m)` | 按插入顺序关联键和值。更新已有键保留原位置；删除后重插排到末尾。`continue` 跳过当前项，`break` 和 `return` 停止访问后续项 |
 
@@ -134,4 +190,6 @@ export class Update {
 - `test/aot-flow.test.mjs` 和 `test/aot-combinations.test.mjs` 检查短路、循环、跨集合转移和负偏移。`test/aot-paths.test.mjs` 用同一批条件和复制操作交叉检查回调异常、数组空洞及方法替换。
 - `test/aot-bindings.test.mjs` 检查解构时刻、剩余数组、默认值、展开实参和返回函数，分别对照执行结果与静态诊断。
 - `test/aot-operations.test.mjs` 比较 ESLint 和共享编译判定的位置。`test/aot-state.test.mjs` 检查数组长度和写入。`test/aot-matrix.test.mjs` 和 `test/aot-temporal.test.mjs` 检查集合操作、回调时序和引用身份。各组共用 `test/aot-cases.mjs` 的执行对照与断言，固定种子可复现多步序列。
+- `test/aot-dynamic.test.mjs` 生成具名访问、JS 对象枚举与反射、动态键、`Object.fromEntries`、`freeze`/`seal`/`groupBy`、`Object(...)`/`new Object(...)` 以及字典类型组合。固定起始种子为 `0x6d2a91`。`no-reflection` 按生成时标记的操作判定，不要求与 `StaticDispatch` 逐位置对齐。
+- `test/aot-reads.test.mjs` 生成数组下标与 `at`、`find`、`findLast`、`pop`、`shift`，`Map`、`ReadonlyMap`、`WeakMap` 的 `get`，以及可选链、绑定、传参、返回和赋值等可空消费，核对立刻装箱、元组收窄和未收敛读取。固定起始种子为 `0x51c0e7`。
 - 独立规则用例可用独立函数等输入隔离某项语义。整个文件是否合规以完整预设的结果为准。语法模式不提供依赖 TypeScript Program 的检查。

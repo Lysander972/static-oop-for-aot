@@ -29,7 +29,10 @@ export class TypeRules {
           ts.isMethodSignature(owner) ||
           ts.isIndexSignatureDeclaration(owner) ||
           ts.isFunctionLike(owner)) &&
-        owner.type === type
+        Option.fromUndefined(owner.type).mapOr(
+          false,
+          (annotation: ts.TypeNode): boolean => annotation === type,
+        )
       if (declarationHasType) {
         report('对象结构必须具名 interface 声明，禁止内联抄写成员。')
       }
@@ -39,22 +42,11 @@ export class TypeRules {
         if (!ts.isConstructorDeclaration(member) && !ts.isPropertyDeclaration(member)) {
           return false
         }
-        const privateMember: boolean =
-          ts
-            .getModifiers(member)
-            ?.some(
-              (modifier: ts.Modifier): boolean => modifier.kind === ts.SyntaxKind.PrivateKeyword,
-            ) === true
+        const privateMember: boolean = TypeRules.hasModifier(member, ts.SyntaxKind.PrivateKeyword)
         if (ts.isConstructorDeclaration(member)) {
           return privateMember
         }
-        const staticMember: boolean =
-          ts
-            .getModifiers(member)
-            ?.some(
-              (modifier: ts.Modifier): boolean => modifier.kind === ts.SyntaxKind.StaticKeyword,
-            ) === true
-        return privateMember && !staticMember
+        return privateMember && !TypeRules.hasModifier(member, ts.SyntaxKind.StaticKeyword)
       })
       if (!barrier) {
         report('类必须以私有构造器或私有实例成员维持名义屏障；同构类禁止结构兼容。')
@@ -66,20 +58,24 @@ export class TypeRules {
       TypeRules.containerNames.has(node.typeName.text) &&
       !exempted(node)
     ) {
-      for (const argument of TypeRules.typeArguments(node)) {
-        if (
-          TypeRules.isOpaque(argument) ||
-          (ts.isTypeReferenceNode(argument) &&
-            ts.isIdentifier(argument.typeName) &&
-            TypeRules.containerNames.has(argument.typeName.text))
-        ) {
-          report('字典的键和值应使用具体类型，嵌套结构请声明具名接口。')
-          break
+      if (node.typeName.text === 'Record') {
+        report('禁止 Record；具名结构使用 interface，动态键使用 Map 或 ReadonlyMap。')
+      } else {
+        for (const argument of TypeRules.typeArguments(node)) {
+          if (
+            TypeRules.isOpaque(argument) ||
+            (ts.isTypeReferenceNode(argument) &&
+              ts.isIdentifier(argument.typeName) &&
+              TypeRules.containerNames.has(argument.typeName.text))
+          ) {
+            report('字典的键和值应使用具体类型，嵌套结构请声明具名接口。')
+            break
+          }
         }
       }
     }
-    if (ts.isIndexSignatureDeclaration(node) && TypeRules.isOpaque(node.type) && !exempted(node)) {
-      report('索引签名应声明具体的值类型。')
+    if (ts.isIndexSignatureDeclaration(node) && !exempted(node)) {
+      report('禁止索引签名；具名结构使用具名字段，动态键使用 Map 或 ReadonlyMap。')
     }
     if (ts.isTypeAliasDeclaration(node))
       report('禁止 type 类型别名；有限值域使用 enum，对象契约使用 interface，行为使用 class。')
@@ -113,5 +109,13 @@ export class TypeRules {
       return node.types.some((member: ts.TypeNode): boolean => TypeRules.isOpaque(member))
     }
     return false
+  }
+
+  private static hasModifier(member: ts.HasModifiers, kind: ts.SyntaxKind): boolean {
+    return Option.fromUndefined(ts.getModifiers(member)).mapOr(
+      false,
+      (modifiers: readonly ts.Modifier[]): boolean =>
+        modifiers.some((modifier: ts.Modifier): boolean => modifier.kind === kind),
+    )
   }
 }

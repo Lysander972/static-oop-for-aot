@@ -47,22 +47,18 @@ export class ArrayLengths {
     visit(source)
   }
 
-  private branch(
-    left: ts.Node,
-    right: ReturnType<Option<ts.Node>['toUndefined']>,
-    lengths: Lengths,
-  ): boolean {
+  private branch(left: ts.Node, right: Option<ts.Node>, lengths: Lengths): boolean {
     const first: Map<ts.Expression, number> = new Map(lengths)
     const second: Map<ts.Expression, number> = new Map(lengths)
     const liveFirst: boolean = this.walk(left, first)
-    const liveSecond: boolean = typeof right === 'undefined' || this.walk(right, second)
+    const liveSecond: boolean = right.isNone() || this.walk(right.value, second)
     for (const array of lengths.keys()) {
-      const a: Option<number> = Option.fromUndefined(
-        liveFirst ? first.get(array) : second.get(array),
-      )
-      const b: Option<number> = Option.fromUndefined(
-        liveSecond ? second.get(array) : first.get(array),
-      )
+      const a: Option<number> = liveFirst
+        ? Expression.lookup(first, array)
+        : Expression.lookup(second, array)
+      const b: Option<number> = liveSecond
+        ? Expression.lookup(second, array)
+        : Expression.lookup(first, array)
       if (a.isNone() || b.isNone()) lengths.delete(array)
       else lengths.set(array, Math.min(a.value, b.value))
     }
@@ -76,34 +72,35 @@ export class ArrayLengths {
       this.checker,
     )
     if (!ts.isIdentifier(value)) return value
-    const symbol: Option<ts.Symbol> = Option.fromUndefined(this.checker.getSymbolAtLocation(value))
-    return (
-      (symbol.isSome() ? this.parameters.get(symbol.value) : undefined) ??
-      ArrayEdit.storage(value, this.checker)
-    )
+    const symbol: Option<ts.Symbol> = Expression.symbol(value, this.checker)
+    if (symbol.isSome()) {
+      const bound: Option<ts.Expression> = Expression.lookup(this.parameters, symbol.value)
+      if (bound.isSome()) return bound.value
+    }
+    return ArrayEdit.storage(value, this.checker)
   }
 
   private selection(node: ts.SwitchStatement, lengths: Lengths): boolean {
     this.walk(node.expression, lengths)
     const clauses: ts.NodeArray<ts.CaseOrDefaultClause> = node.caseBlock.clauses
     const exits: Lengths[] = clauses.some(ts.isDefaultClause) ? [] : [new Map(lengths)]
-    let flow: ReturnType<Option<Lengths>['toUndefined']>
+    let flow: Option<Lengths> = Option.None()
     for (const clause of clauses) {
-      if (typeof flow !== 'undefined') this.join(flow, [new Map(flow), lengths])
-      else flow = new Map(lengths)
+      if (flow.isSome()) this.join(flow.value, [new Map(flow.value), lengths])
+      else flow = Option.Some(new Map(lengths))
       for (const statement of clause.statements) {
         if (ts.isBreakStatement(statement)) {
-          exits.push(flow)
-          flow = undefined
+          if (flow.isSome()) exits.push(flow.value)
+          flow = Option.None()
           break
         }
-        if (!this.walk(statement, flow)) {
-          flow = undefined
+        if (flow.isNone() || !this.walk(statement, flow.value)) {
+          flow = Option.None()
           break
         }
       }
     }
-    if (typeof flow !== 'undefined') exits.push(flow)
+    if (flow.isSome()) exits.push(flow.value)
     if (exits.length !== 0) this.join(lengths, exits)
     return exits.length > 0
   }
@@ -112,7 +109,7 @@ export class ArrayLengths {
     for (const array of lengths.keys()) {
       let min: number = Infinity
       for (const path of paths) {
-        const size: Option<number> = Option.fromUndefined(path.get(array))
+        const size: Option<number> = Expression.lookup(path, array)
         if (size.isNone()) {
           lengths.delete(array)
           break
@@ -129,10 +126,10 @@ export class ArrayLengths {
     list: ts.Expression,
     body: ts.ConciseBody,
     method: string,
-    index: ReturnType<ts.TypeChecker['getSymbolAtLocation']>,
+    index: Option<ts.Symbol>,
     lengths: Lengths,
   ): void {
-    const initial: Option<number> = Option.fromUndefined(lengths.get(list))
+    const initial: Option<number> = Expression.lookup(lengths, list)
     if (initial.isNone()) return
     const reverse: boolean = method === 'findLast' || method === 'findLastIndex'
     const short: boolean = [
@@ -145,21 +142,20 @@ export class ArrayLengths {
     ].includes(method)
     const stopStates: Lengths[] = []
     const dynamic: boolean = method === 'forOf'
-    const last: Option<ts.Node> = Option.fromUndefined(
-      ts.isBlock(body) ? body.statements.at(-1) : body,
-    )
-    const predicate: Option<ts.Node> = Option.fromUndefined(
+    const last: Option<ts.Node> = ts.isBlock(body)
+      ? Expression.last(body.statements)
+      : Option.Some(body)
+    const predicate: Option<ts.Node> =
       last.isSome() && ts.isReturnStatement(last.value)
-        ? last.value.expression
-        : last.toUndefined(),
-    )
+        ? Option.fromUndefined(last.value.expression)
+        : last
     for (
       let cursor: number = 0;
-      cursor < (dynamic ? (lengths.get(list) ?? 0) : initial.value);
-      cursor++
+      cursor < (dynamic ? Expression.lookup(lengths, list).getOr(0) : initial.value);
+      cursor += 1
     ) {
       const position: number = reverse ? initial.value - 1 - cursor : cursor
-      const size: Option<number> = Option.fromUndefined(lengths.get(list))
+      const size: Option<number> = Expression.lookup(lengths, list)
       if (size.isNone() || position >= size.value) continue
       const stop: boolean = this.conditions.atIndex(index, position, (): boolean => {
         if (ts.isBlock(body)) {
@@ -173,10 +169,14 @@ export class ArrayLengths {
           this.conditions.evaluate(predicate.value),
         )
         if (result.isNone()) stopStates.push(new Map(lengths))
-        return result.toUndefined() === (method !== 'every')
+        return result.mapOr(false, (value: boolean): boolean => value === (method !== 'every'))
       })
       if (stop) break
-      if (dynamic && cursor >= initial.value && (lengths.get(list) ?? 0) > size.value) {
+      if (
+        dynamic &&
+        cursor >= initial.value &&
+        Expression.lookup(lengths, list).getOr(0) > size.value
+      ) {
         lengths.delete(list)
         break
       }
@@ -187,11 +187,11 @@ export class ArrayLengths {
   private repeat(
     statement: ts.Statement,
     lengths: Lengths,
-    count: ReturnType<typeof FlowConditions.prototype.iterations> = undefined,
-    counter: ReturnType<ts.TypeChecker['getSymbolAtLocation']> = undefined,
+    count: Option<number>,
+    counter: Option<ts.Symbol>,
     start: number = 0,
   ): void {
-    if (count === 0) return
+    if (count.mapOr(false, (value: number): boolean => value === 0)) return
     const before: Map<ts.Expression, number> = new Map(lengths)
     const next: Map<ts.Expression, number> = new Map(lengths)
     const body: readonly ts.Statement[] = ts.isBlock(statement) ? statement.statements : [statement]
@@ -213,7 +213,7 @@ export class ArrayLengths {
         return false
       const array: ts.Expression = this.array(method.expression)
       if (!lengths.has(array)) return false
-      const change: LengthShift = Option.fromUndefined(shifts.get(array)).getOr({
+      const change: LengthShift = Expression.lookup(shifts, array).getOr({
         floor: 0,
         delta: 0,
       })
@@ -225,31 +225,28 @@ export class ArrayLengths {
       shifts.set(array, change)
       return true
     })
-    if (typeof count !== 'undefined' && additive) {
+    if (count.isSome() && additive) {
       for (const [array, { floor, delta }] of shifts) {
-        const size: Option<number> = Option.fromUndefined(lengths.get(array))
+        const size: Option<number> = Expression.lookup(lengths, array)
         if (size.isSome())
           lengths.set(
             array,
-            Math.max(floor + Math.max(0, delta) * (count - 1), size.value + delta * count),
+            Math.max(
+              floor + Math.max(0, delta) * (count.value - 1),
+              size.value + delta * count.value,
+            ),
           )
       }
       return
     }
-    if (typeof count !== 'undefined') {
-      for (let index: number = 0; index < count; index++) {
+    if (count.isSome()) {
+      for (let index: number = 0; index < count.value; index += 1) {
         const stop: boolean = this.conditions.atIndex(counter, start + index, (): boolean => {
           for (const part of body) {
-            const truth: Option<boolean> = Option.fromUndefined(
-              ts.isIfStatement(part) ? this.conditions.evaluate(part.expression) : undefined,
-            )
-            const chosen: Option<ts.Statement> = Option.fromUndefined(
-              ts.isIfStatement(part) && truth.isSome()
-                ? truth.value
-                  ? part.thenStatement
-                  : part.elseStatement
-                : part,
-            )
+            const truth: Option<boolean> = ts.isIfStatement(part)
+              ? Option.fromUndefined(this.conditions.evaluate(part.expression))
+              : Option.None()
+            const chosen: Option<ts.Statement> = FlowConditions.selected(part, truth)
             if (chosen.isNone()) continue
             if (ts.isBreakStatement(chosen.value)) return true
             if (ts.isContinueStatement(chosen.value)) return false
@@ -275,7 +272,7 @@ export class ArrayLengths {
       const again: Map<ts.Expression, number> = new Map(next)
       for (const child of body) if (!this.walk(child, again)) break
       for (const [array, size] of next) {
-        const repeated: Option<number> = Option.fromUndefined(again.get(array))
+        const repeated: Option<number> = Expression.lookup(again, array)
         if (repeated.isNone()) next.delete(array)
         else if (repeated.value === size) continue
         else next.delete(array)
@@ -284,7 +281,7 @@ export class ArrayLengths {
       return
     }
     for (const [array, initial] of before) {
-      const after: Option<number> = Option.fromUndefined(next.get(array))
+      const after: Option<number> = Expression.lookup(next, array)
       if (after.isNone()) lengths.delete(array)
       else if (stop) lengths.set(array, Math.min(initial, after.value))
       else lengths.set(array, after.value < initial ? 0 : initial)
@@ -320,17 +317,15 @@ export class ArrayLengths {
       ) {
         const symbols: Set<ts.Symbol> = new Set<ts.Symbol>()
         sources(child, (array: ts.Expression): void => {
-          for (const symbol of Option.fromUndefined<Iterable<ts.Symbol>>(guarded.get(array)).getOr(
-            [],
-          ))
+          for (const symbol of Expression.lookup(guarded, array).getOr(new Set<ts.Symbol>()))
             symbols.add(symbol)
         })
         if (symbols.size !== 0) guarded.set(child, symbols)
         for (const symbol of symbols) {
-          const range: Option<GuardRange> = Option.fromUndefined(ranges.get(symbol))
+          const range: Option<GuardRange> = Expression.lookup(ranges, symbol)
           if (range.isSome()) {
             range.value.last = Math.max(range.value.last, position)
-            range.value.count++
+            range.value.count += 1
           }
         }
       }
@@ -348,7 +343,7 @@ export class ArrayLengths {
             : child.left
         const fact: Option<FlowFact> = Option.fromUndefined(this.conditions.test(expression))
         if (fact.isSome() && Option.fromUndefined(this.conditions.evaluate(expression)).isNone()) {
-          const range: GuardRange = Option.fromUndefined(ranges.get(fact.value.symbol)).getOr({
+          const range: GuardRange = Expression.lookup(ranges, fact.value.symbol).getOr({
             first: position,
             last: position,
             count: 0,
@@ -361,7 +356,7 @@ export class ArrayLengths {
           range.last = array ? statements.length - 1 : Math.max(range.last, position)
           ranges.set(fact.value.symbol, range)
           sources(child, (source: ts.Expression): void => {
-            const symbols: Set<ts.Symbol> = Option.fromUndefined(guarded.get(source)).getOr(
+            const symbols: Set<ts.Symbol> = Expression.lookup(guarded, source).getOr(
               new Set<ts.Symbol>(),
             )
             symbols.add(fact.value.symbol)
@@ -373,12 +368,12 @@ export class ArrayLengths {
     }
     for (const statement of statements) {
       inspect(statement)
-      position++
+      position += 1
     }
     const regions: Region[] = []
     for (const [symbol, range] of ranges) {
       if (range.count < 2) continue
-      const previous: Option<Region> = Option.fromUndefined(regions.at(-1))
+      const previous: Option<Region> = Expression.last(regions)
       if (previous.isNone() || range.first > previous.value.last)
         regions.push({ first: range.first, last: range.last, symbols: [symbol] })
       else {
@@ -387,8 +382,8 @@ export class ArrayLengths {
       }
     }
     const walkRange = (start: number, end: number, state: Lengths): boolean => {
-      for (let i: number = start; i < end; i++) {
-        const statement: Option<ts.Statement> = Option.fromUndefined(statements[i])
+      for (let i: number = start; i < end; i += 1) {
+        const statement: Option<ts.Statement> = Expression.item(statements, i)
         if (statement.isSome() && !this.walk(statement.value, state)) return false
       }
       return true
@@ -397,7 +392,7 @@ export class ArrayLengths {
     for (const region of regions) {
       if (!walkRange(next, region.first, lengths)) return false
       const run = (index: number, path: Lengths): boolean => {
-        const symbol: Option<ts.Symbol> = Option.fromUndefined(region.symbols[index])
+        const symbol: Option<ts.Symbol> = Expression.item(region.symbols, index)
         if (symbol.isNone()) return walkRange(region.first, region.last + 1, path)
         const paths: Lengths[] = []
         for (const value of [true, false]) {
@@ -406,7 +401,7 @@ export class ArrayLengths {
             paths.push(branch)
         }
         if (paths.length === 0) return false
-        const first: Option<Lengths> = Option.fromUndefined(paths[0])
+        const first: Option<Lengths> = Expression.item(paths, 0)
         if (first.isSome()) for (const [array, size] of first.value) path.set(array, size)
         this.join(path, paths)
         return true
@@ -423,14 +418,15 @@ export class ArrayLengths {
     if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
       const condition: ts.Expression = ts.isIfStatement(node) ? node.expression : node.condition
       const yes: ts.Node = ts.isIfStatement(node) ? node.thenStatement : node.whenTrue
-      const no: Option<ts.Node> = Option.fromUndefined(
-        ts.isIfStatement(node) ? node.elseStatement : node.whenFalse,
-      )
+      const no: Option<ts.Node> = ts.isIfStatement(node)
+        ? Option.fromUndefined(node.elseStatement)
+        : Option.Some(node.whenFalse)
       this.walk(condition, lengths)
       const test: Option<boolean> = Option.fromUndefined(this.conditions.evaluate(condition))
-      if (test.toUndefined() === true) return this.walk(yes, lengths)
-      if (test.toUndefined() === false) return no.isNone() || this.walk(no.value, lengths)
-      return this.branch(yes, no.toUndefined(), lengths)
+      if (test.mapOr(false, (value: boolean): boolean => value)) return this.walk(yes, lengths)
+      if (test.mapOr(false, (value: boolean): boolean => !value))
+        return no.isNone() || this.walk(no.value, lengths)
+      return this.branch(yes, no, lengths)
     }
     if (
       ts.isBinaryExpression(node) &&
@@ -444,16 +440,15 @@ export class ArrayLengths {
         const required: boolean = node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
         if (value.isSome()) return value.value !== required || this.walk(node.right, lengths)
       }
-      return this.branch(node.right, undefined, lengths)
+      return this.branch(node.right, Option.None(), lengths)
     }
     if (ts.isSwitchStatement(node)) return this.selection(node, lengths)
     if (ts.isWhileStatement(node) && ts.isBinaryExpression(node.expression)) {
       const { left, right, operatorToken }: ts.BinaryExpression = node.expression
-      const body: Option<ts.Statement> = Option.fromUndefined(
+      const body: Option<ts.Statement> =
         ts.isBlock(node.statement) && node.statement.statements.length === 1
-          ? node.statement.statements[0]
-          : node.statement,
-      )
+          ? Expression.item(node.statement.statements, 0)
+          : Option.Some(node.statement)
       if (
         ts.isPropertyAccessExpression(left) &&
         left.name.text === 'length' &&
@@ -472,7 +467,7 @@ export class ArrayLengths {
           (operatorToken.kind === ts.SyntaxKind.GreaterThanToken ||
             operatorToken.kind === ts.SyntaxKind.GreaterThanEqualsToken)
         ) {
-          const size: Option<number> = Option.fromUndefined(lengths.get(array))
+          const size: Option<number> = Expression.lookup(lengths, array)
           const limit: number =
             operatorToken.kind === ts.SyntaxKind.GreaterThanToken
               ? Math.floor(threshold.value)
@@ -488,31 +483,39 @@ export class ArrayLengths {
       this.walk(node.expression, lengths)
       const iterable: ts.Expression = this.array(node.expression)
       if (ts.isForOfStatement(node) && lengths.has(iterable) && ts.isBlock(node.statement)) {
-        const tail: Option<ts.Statement> = Option.fromUndefined(node.statement.statements.at(-1))
-        const increment: Option<ts.Expression> = Option.fromUndefined(
-          tail.isSome() && ts.isExpressionStatement(tail.value) ? tail.value.expression : undefined,
+        const tail: Option<ts.Statement> = Expression.last(node.statement.statements)
+        const increment: Option<ts.Expression> = tail.flatMap(
+          (statement: ts.Statement): Option<ts.Expression> =>
+            ts.isExpressionStatement(statement)
+              ? Option.Some(statement.expression)
+              : Option.None(),
         )
-        const counter: Option<ts.Symbol> = Option.fromUndefined(
-          increment.isSome() &&
-            (ts.isPostfixUnaryExpression(increment.value) ||
-              ts.isPrefixUnaryExpression(increment.value)) &&
-            increment.value.operator === ts.SyntaxKind.PlusPlusToken
-            ? this.checker.getSymbolAtLocation(increment.value.operand)
-            : undefined,
+        const counter: Option<ts.Symbol> = increment.flatMap(
+          (value: ts.Expression): Option<ts.Symbol> =>
+            (ts.isPostfixUnaryExpression(value) || ts.isPrefixUnaryExpression(value)) &&
+            value.operator === ts.SyntaxKind.PlusPlusToken
+              ? Expression.symbol(value.operand, this.checker)
+              : Option.None(),
         )
-        const variable: Option<ts.Declaration> = Option.fromUndefined(
-          counter.toUndefined()?.valueDeclaration,
+        const variable: Option<ts.Declaration> = counter.flatMap(
+          (symbol: ts.Symbol): Option<ts.Declaration> =>
+            Option.fromUndefined(symbol.valueDeclaration),
         )
-        const index: Option<ts.Symbol> = Option.fromUndefined(
+        const index: Option<ts.Symbol> =
           variable.isSome() &&
-            ts.isVariableDeclaration(variable.value) &&
-            Option.fromUndefined(variable.value.initializer)
-              .map((init: ts.Expression): boolean => Expression.number(init, this.checker) === 0)
-              .getOr(false)
-            ? counter.toUndefined()
-            : undefined,
-        )
-        this.visitElements(iterable, node.statement, 'forOf', index.toUndefined(), lengths)
+          ts.isVariableDeclaration(variable.value) &&
+          Option.fromUndefined(variable.value.initializer)
+            .map(
+              (init: ts.Expression): boolean =>
+                Expression.number(init, this.checker).mapOr(
+                  false,
+                  (value: number): boolean => value === 0,
+                ),
+            )
+            .getOr(false)
+            ? counter
+            : Option.None()
+        this.visitElements(iterable, node.statement, 'forOf', index, lengths)
         return true
       }
       if (node.expression.kind !== ts.SyntaxKind.FalseKeyword)
@@ -520,8 +523,9 @@ export class ArrayLengths {
           node.statement,
           lengths,
           ts.isForOfStatement(node) && ts.isArrayLiteralExpression(iterable)
-            ? lengths.get(iterable)
-            : undefined,
+            ? Expression.lookup(lengths, iterable)
+            : Option.None(),
+          Option.None(),
         )
       return true
     }
@@ -530,26 +534,25 @@ export class ArrayLengths {
       if (initial.isSome()) this.walk(initial.value, lengths)
       const condition: Option<ts.Expression> = Option.fromUndefined(node.condition)
       if (condition.isSome()) this.walk(condition.value, lengths)
-      const variable: Option<ts.VariableDeclaration> = Option.fromUndefined(
+      const variable: Option<ts.VariableDeclaration> =
         initial.isSome() && ts.isVariableDeclarationList(initial.value)
-          ? initial.value.declarations[0]
-          : undefined,
-      )
+          ? Expression.item(initial.value.declarations, 0)
+          : Option.None()
       this.repeat(
         node.statement,
         lengths,
-        this.conditions.iterations(node),
-        variable.isSome() ? this.checker.getSymbolAtLocation(variable.value.name) : undefined,
+        Option.fromUndefined(this.conditions.iterations(node)),
+        variable.flatMap(
+          (declaration: ts.VariableDeclaration): Option<ts.Symbol> =>
+            Expression.symbol(declaration.name, this.checker),
+        ),
         variable
           .flatMap(
             (d: ts.VariableDeclaration): Option<ts.Expression> =>
               Option.fromUndefined(d.initializer),
           )
-          .map(
-            (e: ts.Expression): ReturnType<typeof Expression.number> =>
-              Expression.number(e, this.checker),
-          )
-          .toUndefined(),
+          .flatMap((e: ts.Expression): Option<number> => Expression.number(e, this.checker))
+          .getOr(0),
       )
       return true
     }
@@ -559,14 +562,14 @@ export class ArrayLengths {
     if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name)) {
       const init: Option<ts.Expression> = Option.fromUndefined(node.initializer)
       if (init.isNone()) return true
-      const last: Option<ts.ArrayBindingElement> = Option.fromUndefined(node.name.elements.at(-1))
+      const last: Option<ts.ArrayBindingElement> = Expression.last(node.name.elements)
       if (
         last.isSome() &&
         ts.isBindingElement(last.value) &&
         Option.fromUndefined(last.value.dotDotDotToken).isSome() &&
         ts.isIdentifier(last.value.name)
       ) {
-        const size: Option<number> = Option.fromUndefined(lengths.get(this.array(init.value)))
+        const size: Option<number> = Expression.lookup(lengths, this.array(init.value))
         if (size.isSome())
           lengths.set(last.value.name, Math.max(0, size.value - (node.name.elements.length - 1)))
       }
@@ -574,9 +577,9 @@ export class ArrayLengths {
     if (ts.isArrayLiteralExpression(node)) {
       let size: number = 0
       for (const element of node.elements) {
-        const width: Option<number> = Option.fromUndefined(
-          ts.isSpreadElement(element) ? lengths.get(this.array(element.expression)) : 1,
-        )
+        const width: Option<number> = ts.isSpreadElement(element)
+          ? Expression.lookup(lengths, this.array(element.expression))
+          : Option.Some(1)
         if (width.isNone()) return true
         size += width.value
       }
@@ -610,20 +613,21 @@ export class ArrayLengths {
     const fn: ts.Expression = Expression.constant(node.expression, this.checker)
     if (ts.isPropertyAccessExpression(fn)) {
       const list: ts.Expression = this.array(fn.expression)
-      const firstArgument: Option<ts.Expression> = Option.fromUndefined(node.arguments[0])
+      const firstArgument: Option<ts.Expression> = Expression.item(node.arguments, 0)
       if (
         fn.name.text === 'from' &&
         firstArgument.isSome() &&
-        this.checker.getTypeAtLocation(fn.expression).getSymbol()?.name === 'ArrayConstructor'
-      ) {
-        const size: Option<number> = Option.fromUndefined(
-          lengths.get(this.array(firstArgument.value)),
+        Expression.typeSymbol(this.checker.getTypeAtLocation(fn.expression)).mapOr(
+          false,
+          (symbol: ts.Symbol): boolean => symbol.name === 'ArrayConstructor',
         )
+      ) {
+        const size: Option<number> = Expression.lookup(lengths, this.array(firstArgument.value))
         if (size.isSome()) lengths.set(node, size.value)
         return
       }
       if (lengths.has(list)) {
-        const size: Option<number> = Option.fromUndefined(lengths.get(list))
+        const size: Option<number> = Expression.lookup(lengths, list)
         if (size.isSome()) {
           const name: string = fn.name.text
           if (
@@ -642,27 +646,26 @@ export class ArrayLengths {
           ) {
             const callback: ts.Expression = Expression.constant(firstArgument.value, this.checker)
             if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) {
-              const param: Option<ts.ParameterDeclaration> = Option.fromUndefined(
-                callback.parameters[1],
-              )
+              const param: Option<ts.ParameterDeclaration> = Expression.item(callback.parameters, 1)
               this.visitElements(
                 list,
                 callback.body,
                 name,
-                param.isSome() ? this.checker.getSymbolAtLocation(param.value.name) : undefined,
+                param.flatMap(
+                  (parameter: ts.ParameterDeclaration): Option<ts.Symbol> =>
+                    Expression.symbol(parameter.name, this.checker),
+                ),
                 lengths,
               )
             }
           }
-          const edit: Option<ArrayEdit> = Option.fromUndefined(
-            ArrayEdit.read(node, size.value, this.checker),
-          )
+          const edit: Option<ArrayEdit> = ArrayEdit.read(node, size.value, this.checker)
           if (edit.isSome()) {
             let width: number = 0
             for (const item of edit.value.inserted) {
-              const count: Option<number> = Option.fromUndefined(
-                ts.isSpreadElement(item) ? lengths.get(this.array(item.expression)) : 1,
-              )
+              const count: Option<number> = ts.isSpreadElement(item)
+                ? Expression.lookup(lengths, this.array(item.expression))
+                : Option.Some(1)
               if (count.isNone()) {
                 lengths.delete(list)
                 return
@@ -673,19 +676,16 @@ export class ArrayLengths {
             if (name === 'splice') lengths.set(node, edit.value.removed)
           } else if (['map', 'toReversed', 'toSorted'].includes(name)) lengths.set(node, size.value)
           else if (name === 'slice') {
-            const range: Option<ArrayEdit> = Option.fromUndefined(
-              ArrayEdit.slice(node, size.value, this.checker),
-            )
+            const range: Option<ArrayEdit> = ArrayEdit.slice(node, size.value, this.checker)
             if (range.isSome()) lengths.set(node, range.value.removed)
           } else if (name === 'concat') {
             let total: number = size.value
             for (const arg of node.arguments) {
               const type: ts.Type = this.checker.getTypeAtLocation(arg)
-              const width: Option<number> = Option.fromUndefined(
+              const width: Option<number> =
                 this.checker.isArrayType(type) || this.checker.isTupleType(type)
-                  ? lengths.get(this.array(arg))
-                  : 1,
-              )
+                  ? Expression.lookup(lengths, this.array(arg))
+                  : Option.Some(1)
               if (width.isNone()) return
               total += width.value
             }
@@ -699,37 +699,50 @@ export class ArrayLengths {
     const args: ts.Expression[] = node.arguments.map(
       (arg: ts.Expression): ts.Expression => this.array(arg),
     )
-    const local: ts.Signature['declaration'] =
+    const local: Option<ts.FunctionLikeDeclaration> =
       ts.isFunctionExpression(fn) || ts.isArrowFunction(fn)
-        ? fn
-        : this.checker.getResolvedSignature(node)?.declaration
+        ? Option.Some(fn)
+        : Expression.signature(node, this.checker).flatMap(
+            (signature: ts.Signature): Option<ts.FunctionLikeDeclaration> => {
+              const declaration: Option<ts.Declaration> = Option.fromUndefined(
+                signature.declaration,
+              )
+              if (
+                declaration.isSome() &&
+                (ts.isFunctionDeclaration(declaration.value) ||
+                  ts.isFunctionExpression(declaration.value) ||
+                  ts.isArrowFunction(declaration.value) ||
+                  ts.isMethodDeclaration(declaration.value))
+              )
+                return Option.Some(declaration.value)
+              return Option.None()
+            },
+          )
     if (
-      typeof local !== 'undefined' &&
-      (ts.isFunctionDeclaration(local) ||
-        ts.isFunctionExpression(local) ||
-        ts.isArrowFunction(local) ||
-        (ts.isMethodDeclaration(local) &&
+      local.isSome() &&
+      (ts.isFunctionDeclaration(local.value) ||
+        ts.isFunctionExpression(local.value) ||
+        ts.isArrowFunction(local.value) ||
+        (ts.isMethodDeclaration(local.value) &&
           args.some((arg: ts.Expression): boolean => lengths.has(arg)))) &&
-      local.getSourceFile() === node.getSourceFile() &&
-      !this.active.has(local)
+      local.value.getSourceFile() === node.getSourceFile() &&
+      !this.active.has(local.value)
     ) {
-      this.active.add(local)
+      this.active.add(local.value)
       const bound: ts.Symbol[] = []
-      for (const [index, parameter] of local.parameters.entries()) {
-        const argument: Option<ts.Expression> = Option.fromUndefined(args[index])
+      for (const [index, parameter] of local.value.parameters.entries()) {
+        const argument: Option<ts.Expression> = Expression.item(args, index)
         if (argument.isNone() || !lengths.has(argument.value)) continue
-        const symbol: Option<ts.Symbol> = Option.fromUndefined(
-          this.checker.getSymbolAtLocation(parameter.name),
-        )
+        const symbol: Option<ts.Symbol> = Expression.symbol(parameter.name, this.checker)
         if (symbol.isSome()) {
           bound.push(symbol.value)
           this.parameters.set(symbol.value, argument.value)
         }
       }
-      const body: Option<ts.ConciseBody> = Option.fromUndefined(local.body)
+      const body: Option<ts.ConciseBody> = Option.fromUndefined(local.value.body)
       if (body.isSome()) this.walk(body.value, lengths)
       for (const symbol of bound) this.parameters.delete(symbol)
-      this.active.delete(local)
+      this.active.delete(local.value)
       return
     }
     for (const value of args) {
@@ -739,7 +752,7 @@ export class ArrayLengths {
 
   private resize(receiver: ts.Expression, site: ts.Node, delta: number, lengths: Lengths): void {
     const list: ts.Expression = this.array(receiver)
-    const size: Option<number> = Option.fromUndefined(lengths.get(list))
+    const size: Option<number> = Expression.lookup(lengths, list)
     if (delta > 0 || !Number.isInteger(delta) || (size.isSome() && size.value + delta < 0))
       this.invalid(site)
     else if (size.isSome()) lengths.set(list, size.value + delta)
@@ -755,9 +768,9 @@ export class ArrayLengths {
     const argument: ts.Expression = ts.isElementAccessExpression(target)
       ? target.argumentExpression
       : node.right
-    const n: Option<number> = Option.fromUndefined(Expression.number(argument, this.checker))
+    const n: Option<number> = Expression.number(argument, this.checker)
     const list: ts.Expression = this.array(receiver)
-    const size: Option<number> = Option.fromUndefined(lengths.get(list))
+    const size: Option<number> = Expression.lookup(lengths, list)
     if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken && size.isSome()) {
       const input: ts.Expression = Expression.memberExpression(argument)
       const relative: ts.Expression = ts.isBinaryExpression(input) ? input.left : input

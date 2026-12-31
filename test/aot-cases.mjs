@@ -5,7 +5,7 @@ import {Linter} from 'eslint'
 import {staticOop, StaticDispatch} from 'static-oop-for-aot'
 
 const file = resolve('test/sample.ts')
-export function verify(cases, rule, definitions, dependency) {
+export function verify(cases, rule, definitions, dependency, sharedDispatch = true, unique = true) {
   const lines = [...definitions, 'export class Examples { private constructor() {}']
   const expected = new Set()
   const names = new Map()
@@ -16,6 +16,7 @@ export function verify(cases, rule, definitions, dependency) {
   }
   const text = [...lines, '}'].join('\n')
   const options = {module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2023,
+    lib: ['lib.es2024.d.ts'],
     strict: true, noUncheckedIndexedAccess: true, exactOptionalPropertyTypes: true, types: [], noEmit: true}
   const host = ts.createCompilerHost(options)
   const load = host.getSourceFile
@@ -31,8 +32,8 @@ export function verify(cases, rule, definitions, dependency) {
   const messages = new Linter().verify(text, staticOop({rules:'all',parserOptions:{programs:[program]}}),file)
   assert.deepEqual(messages.filter(m=>m.fatal),[])
   const found = new Set(messages.filter(m=>m.ruleId === rule).map(m=>names.get(m.line) ?? 'outside '+m.line))
-  assert.equal(messages.filter(m=>m.ruleId===rule).length,found.size,rule+' duplicate reports')
-  if (rule === StaticDispatch.rule) {
+  if (unique) assert.equal(messages.filter(m=>m.ruleId===rule).length,found.size,rule+' duplicate reports')
+  if (sharedDispatch && rule === StaticDispatch.rule) {
     const compiler = []
     const checker = program.getTypeChecker()
     function walk(node) {

@@ -18,6 +18,7 @@ export type RuleId =
   | 'no-self-assign'
   | 'no-self-compare'
   | 'no-sequences'
+  | 'no-plusplus'
   | 'no-new-wrappers'
   | 'no-promise-executor-return'
   | 'array-callback-return'

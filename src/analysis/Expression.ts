@@ -16,25 +16,25 @@ export class Expression {
     expression: ts.Expression,
     checker: ts.TypeChecker,
     seen: Set<ts.Node> = new Set<ts.Node>(),
-  ): ReturnType<Option<number>['toUndefined']> {
+  ): Option<number> {
     const node: ts.Expression = Expression.constant(expression, checker)
-    if (seen.has(node)) return undefined
+    if (seen.has(node)) return Option.None()
     const type: ts.Type = checker.getTypeAtLocation(node)
-    if (type.isNumberLiteral()) return type.value
-    if (!ts.isBinaryExpression(node)) return undefined
+    if (type.isNumberLiteral()) return Option.Some(type.value)
+    if (!ts.isBinaryExpression(node)) return Option.None()
     seen.add(node)
-    const left: Option<number> = Option.fromUndefined(Expression.number(node.left, checker, seen))
-    const right: Option<number> = Option.fromUndefined(Expression.number(node.right, checker, seen))
+    const left: Option<number> = Expression.number(node.left, checker, seen)
+    const right: Option<number> = Expression.number(node.right, checker, seen)
     seen.delete(node)
-    if (left.isNone() || right.isNone()) return undefined
+    if (left.isNone() || right.isNone()) return Option.None()
     const op: ts.SyntaxKind = node.operatorToken.kind
-    if (op === ts.SyntaxKind.PlusToken) return left.value + right.value
-    if (op === ts.SyntaxKind.MinusToken) return left.value - right.value
-    if (op === ts.SyntaxKind.AsteriskToken) return left.value * right.value
-    if (op === ts.SyntaxKind.SlashToken) return left.value / right.value
-    if (op === ts.SyntaxKind.PercentToken) return left.value % right.value
-    if (op === ts.SyntaxKind.AsteriskAsteriskToken) return left.value ** right.value
-    return undefined
+    if (op === ts.SyntaxKind.PlusToken) return Option.Some(left.value + right.value)
+    if (op === ts.SyntaxKind.MinusToken) return Option.Some(left.value - right.value)
+    if (op === ts.SyntaxKind.AsteriskToken) return Option.Some(left.value * right.value)
+    if (op === ts.SyntaxKind.SlashToken) return Option.Some(left.value / right.value)
+    if (op === ts.SyntaxKind.PercentToken) return Option.Some(left.value % right.value)
+    if (op === ts.SyntaxKind.AsteriskAsteriskToken) return Option.Some(left.value ** right.value)
+    return Option.None()
   }
 
   public static constraint(type: ts.Type, checker: ts.TypeChecker): ts.Type {
@@ -48,7 +48,7 @@ export class Expression {
     const visited: Set<ts.Expression> = new Set<ts.Expression>()
     while (ts.isIdentifier(value) && !visited.has(value)) {
       visited.add(value)
-      const symbol: Option<ts.Symbol> = Option.fromUndefined(checker.getSymbolAtLocation(value))
+      const symbol: Option<ts.Symbol> = Expression.symbol(value, checker)
       if (symbol.isNone()) break
       const resolved: ts.Symbol =
         (symbol.value.flags & ts.SymbolFlags.Alias) !== 0
@@ -67,6 +67,70 @@ export class Expression {
       value = Expression.memberExpression(initializer.value)
     }
     return value
+  }
+
+  public static item<T>(items: readonly T[], index: number): Option<T> {
+    return Option.fromUndefined(items.at(index))
+  }
+
+  public static last<T>(items: readonly T[]): Option<T> {
+    return Option.fromUndefined(items.at(-1))
+  }
+
+  public static lookup<K, V>(table: ReadonlyMap<K, V>, key: K): Option<V> {
+    return Option.fromUndefined(table.get(key))
+  }
+
+  public static weakLookup<K extends object, V>(table: WeakMap<K, V>, key: K): Option<V> {
+    return Option.fromUndefined(table.get(key))
+  }
+
+  public static boxedName(call: ts.CallExpression, checker: ts.TypeChecker): Option<string> {
+    if (!ts.isPropertyAccessExpression(call.expression)) return Option.None()
+    const declaration: Option<ts.Node> = Expression.signature(call, checker).flatMap(
+      (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
+    )
+    if (declaration.isNone()) return Option.None()
+    const file: string = declaration.value.getSourceFile().fileName.replaceAll('\\', '/')
+    if (!file.endsWith('/@bloodyowl/boxed/dist/src/OptionResult.d.ts')) return Option.None()
+    return Option.Some(call.expression.name.text)
+  }
+
+  public static symbol(node: ts.Node, checker: ts.TypeChecker): Option<ts.Symbol> {
+    return Option.fromUndefined(checker.getSymbolAtLocation(node))
+  }
+
+  public static signature(call: ts.CallLikeExpression, checker: ts.TypeChecker): Option<ts.Signature> {
+    return Option.fromUndefined(checker.getResolvedSignature(call))
+  }
+
+  public static declaration(node: ts.Node, checker: ts.TypeChecker): Option<ts.Declaration> {
+    return Expression.symbol(node, checker).flatMap(Expression.valueDeclaration)
+  }
+
+  public static valueDeclaration(symbol: ts.Symbol): Option<ts.Declaration> {
+    return Option.fromUndefined(symbol.valueDeclaration)
+  }
+
+  public static throwsLocal(local: ts.Identifier, checker: ts.TypeChecker): Option<ts.Node> {
+    return Expression.symbol(local, checker).flatMap(
+      (symbol: ts.Symbol): Option<ts.Declaration> =>
+        Expression.declarations(symbol).flatMap(
+          (items: readonly ts.Declaration[]): Option<ts.Declaration> => Expression.item(items, 0),
+        ),
+    )
+  }
+
+  public static declarations(symbol: ts.Symbol): Option<readonly ts.Declaration[]> {
+    return Option.fromUndefined(symbol.declarations)
+  }
+
+  public static typeSymbol(type: ts.Type): Option<ts.Symbol> {
+    return Option.fromUndefined(type.getSymbol())
+  }
+
+  public static property(type: ts.Type, name: string): Option<ts.Symbol> {
+    return Option.fromUndefined(type.getProperty(name))
   }
 
   public static memberExpression(this: void, expression: ts.Expression): ts.Expression {

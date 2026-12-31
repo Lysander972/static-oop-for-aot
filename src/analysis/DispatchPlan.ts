@@ -1,5 +1,6 @@
 import { Option } from '@bloodyowl/boxed'
 import ts from 'typescript'
+import { Expression } from './Expression.js'
 
 /** Only internal base classes with no constructible value escaping can omit inherited slots. */
 export class DispatchPlan {
@@ -49,7 +50,13 @@ class ModuleScan {
       const candidate: Option<ts.ClassDeclaration> = Option.fromUndefined(
         this.candidates.get(node.text),
       )
-      if (candidate.isSome() && candidate.value.name !== node) {
+      if (
+        candidate.isSome() &&
+        Option.fromUndefined(candidate.value.name).mapOr(
+          true,
+          (name: ts.Identifier): boolean => name !== node,
+        )
+      ) {
         const parent: ts.Node = node.parent
         if (
           ts.isExpressionWithTypeArguments(parent) &&
@@ -61,7 +68,13 @@ class ModuleScan {
           const nodeSymbol: Option<ts.Symbol> = Option.fromUndefined(
             this.checker.getSymbolAtLocation(node),
           )
-          if (nodeSymbol.isSome() && nodeSymbol.value.valueDeclaration === candidate.value)
+          if (
+            nodeSymbol.isSome() &&
+            Option.fromUndefined(nodeSymbol.value.valueDeclaration).mapOr(
+              false,
+              (declaration: ts.Declaration): boolean => declaration === candidate.value,
+            )
+          )
             this.bases.add(candidate.value)
         } else if (
           !(
@@ -71,14 +84,18 @@ class ModuleScan {
           ) &&
           !ts.isPartOfTypeNode(node)
         ) {
-          const symbol: Option<ts.Symbol> = Option.fromUndefined(
-            ts.isShorthandPropertyAssignment(parent)
-              ? this.checker.getShorthandAssignmentValueSymbol(parent)
-              : ts.isExportSpecifier(parent)
-                ? this.checker.getExportSpecifierLocalTargetSymbol(parent)
-                : this.checker.getSymbolAtLocation(node),
+          const symbol: Option<ts.Symbol> = ts.isShorthandPropertyAssignment(parent)
+            ? Option.fromUndefined(this.checker.getShorthandAssignmentValueSymbol(parent))
+            : ts.isExportSpecifier(parent)
+              ? Option.fromUndefined(this.checker.getExportSpecifierLocalTargetSymbol(parent))
+              : Expression.symbol(node, this.checker)
+          if (
+            symbol.isSome() &&
+            Option.fromUndefined(symbol.value.valueDeclaration).mapOr(
+              false,
+              (declaration: ts.Declaration): boolean => declaration === candidate.value,
+            )
           )
-          if (symbol.isSome() && symbol.value.valueDeclaration === candidate.value)
             this.candidates.delete(node.text)
         }
       }

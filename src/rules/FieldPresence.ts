@@ -91,8 +91,9 @@ export class FieldPresence {
     if (ts.isVariableDeclaration(parent) && parent.name === node) return
     if (ts.isBinaryExpression(parent) && parent.left === node &&
         parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) return
-    const symbol: Option<ts.Symbol> = Option.fromUndefined(ts.isShorthandPropertyAssignment(parent)
-      ? this.checker.getShorthandAssignmentValueSymbol(parent) : this.checker.getSymbolAtLocation(node))
+    const symbol: Option<ts.Symbol> = ts.isShorthandPropertyAssignment(parent)
+      ? Option.fromUndefined(this.checker.getShorthandAssignmentValueSymbol(parent))
+      : Expression.symbol(node, this.checker)
     if (symbol.isNone()) return
     const binding: Option<ts.Declaration> = Option.fromUndefined(symbol.value.valueDeclaration)
     if (binding.isNone() || !ts.isVariableDeclaration(binding.value) || !this.delayed.has(binding.value)) return
@@ -132,7 +133,12 @@ export class FieldPresence {
     if (!ts.isBinaryExpression(expression) || expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false
     const left: ts.Expression = Expression.memberExpression(expression.left)
     return (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) &&
-      left.expression.kind === ts.SyntaxKind.ThisKeyword && this.target(left).toUndefined()?.valueDeclaration === field
+      left.expression.kind === ts.SyntaxKind.ThisKeyword &&
+      this.target(left)
+        .flatMap((symbol: ts.Symbol): Option<ts.Declaration> =>
+          Option.fromUndefined(symbol.valueDeclaration),
+        )
+        .mapOr(false, (declaration: ts.Declaration): boolean => declaration === field)
   }
 
   private target(left: ts.Expression): Option<ts.Symbol> {
@@ -153,7 +159,7 @@ export class FieldPresence {
       this.invalidate(target)
       return
     }
-    this.write(this.target(target).toUndefined(), value)
+    this.write(this.target(target), value)
   }
 
   private invalidate(left: ts.Expression): void {
@@ -194,7 +200,15 @@ export class FieldPresence {
   private objectAssign(call: ts.CallExpression): void {
     const target: Option<ts.Expression> = Option.fromUndefined(call.arguments[0])
     if (target.isNone() || call.arguments.length < 2) return
-    if (!TypeInformation.isObjectMethod(this.checker.getResolvedSignature(call)?.declaration, 'assign')) return
+    if (
+      !TypeInformation.isObjectMethod(
+        Expression.signature(call, this.checker).flatMap(
+          (signature: ts.Signature): Option<ts.Node> => Option.fromUndefined(signature.declaration),
+        ),
+        'assign',
+      )
+    )
+      return
     const context: ts.Type = this.checker.getTypeAtLocation(target.value)
     for (const source of call.arguments.slice(1)) {
       if (ts.isObjectLiteralExpression(source)) this.literal(source, context, false)
@@ -204,7 +218,7 @@ export class FieldPresence {
 
   private copy(source: ts.Expression, context: ts.Type): void {
     for (const property of this.checker.getTypeAtLocation(source).getProperties())
-      this.write(context.getProperty(property.name), source,
+      this.write(Expression.property(context, property.name), source,
         Option.Some(this.checker.getTypeOfSymbolAtLocation(property, source)))
   }
 
@@ -227,7 +241,7 @@ export class FieldPresence {
           key = String(type.value)
         } else key = name.text
         this.write(
-          context.getProperty(key),
+          Expression.property(context, key),
           ts.isPropertyAssignment(member) ? member.initializer : member.name,
         )
       }
@@ -235,13 +249,11 @@ export class FieldPresence {
   }
 
   private write(
-    symbol: ReturnType<ts.TypeChecker['getSymbolAtLocation']>,
+    symbol: Option<ts.Symbol>,
     value: ts.Expression,
     projected: Option<ts.Type> = Option.None(),
   ): void {
-    const declarations: Option<readonly ts.Declaration[]> = Option.fromUndefined(
-      symbol?.declarations,
-    )
+    const declarations: Option<readonly ts.Declaration[]> = symbol.flatMap(Expression.declarations)
     if (declarations.isNone()) return
     for (const field of declarations.value) this.record(field, value, projected)
   }
@@ -249,13 +261,20 @@ export class FieldPresence {
   private record(field: ts.Declaration, value: ts.Expression, projected: Option<ts.Type> = Option.None()): void {
     if (!ts.isPropertyDeclaration(field) && !ts.isPropertySignature(field) &&
         !ts.isVariableDeclaration(field)) return
-    if (this.writes.get(field) === Presence.Missing || field.getSourceFile().isDeclarationFile) return
+    if (
+      Expression.lookup(this.writes, field).mapOr(
+        false,
+        (presence: Presence): boolean => presence === Presence.Missing,
+      ) ||
+      field.getSourceFile().isDeclarationFile
+    )
+      return
     const annotation: Option<ts.TypeNode> = Option.fromUndefined(field.type)
     if (!ts.isVariableDeclaration(field) && annotation.isSome() && ts.isIndexedAccessTypeNode(annotation.value)) {
       const index: ts.TypeNode = annotation.value.indexType
       if (ts.isLiteralTypeNode(index) && ts.isStringLiteral(index.literal)) {
         const owner: ts.Type = this.checker.getTypeFromTypeNode(annotation.value.objectType)
-        this.write(owner.getProperty(index.literal.text), value, projected)
+        this.write(Expression.property(owner, index.literal.text), value, projected)
         return
       }
     }
@@ -276,7 +295,11 @@ export class FieldPresence {
     return (
       symbol.isSome() &&
       symbol.value.name === name &&
-      symbol.value.declarations?.some((node: ts.Node): boolean => this.owns(node)) === true
+      Expression.declarations(symbol.value).mapOr(
+        false,
+        (declarations: readonly ts.Declaration[]): boolean =>
+          declarations.some((node: ts.Node): boolean => this.owns(node)),
+      )
     )
   }
 
@@ -301,8 +324,12 @@ export class FieldPresence {
   }
 
   private constructsSome(value: ts.CallExpression): boolean {
-    const signature: Option<ts.SignatureDeclaration> = Option.fromUndefined(
-      this.checker.getResolvedSignature(value)?.getDeclaration(),
+    const signature: Option<ts.SignatureDeclaration> = Expression.signature(
+      value,
+      this.checker,
+    ).flatMap(
+      (resolved: ts.Signature): Option<ts.SignatureDeclaration> =>
+        Option.fromUndefined(resolved.getDeclaration()),
     )
     if (signature.isNone() || !this.owns(signature.value)) return false
     const owner: ts.Node = signature.value.parent

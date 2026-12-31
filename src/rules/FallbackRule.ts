@@ -36,7 +36,9 @@ export class FallbackRule {
       ts.isSetAccessorDeclaration(node)
     for (const tag of ts.getJSDocTags(node)) {
       if (tag.tagName.text !== 'fallback') continue
-      const reason: Option<string> = Option.fromUndefined(ts.getTextOfJSDocComment(tag.comment))
+      const reason: Option<string> = Option.fromUndefined(
+        ts.getTextOfJSDocComment(Option.fromUndefined(tag.comment).getOr('')),
+      )
       if (ownsFallbacks && reason.isSome() && reason.value.length > 0) {
         available += 1
       } else {

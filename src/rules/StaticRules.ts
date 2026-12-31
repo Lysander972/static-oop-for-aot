@@ -147,12 +147,23 @@ export class StaticRules {
       (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) ||
       !ts.isCallExpression(call) ||
       !ts.isPropertyAccessExpression(call.expression) ||
-      callback.parameters[0] !== parameter
+      Expression.item(callback.parameters, 0).mapOr(
+        true,
+        (item: ts.ParameterDeclaration): boolean => item !== parameter,
+      )
     )
       return false
     return (
-      (call.expression.name.text === 'catch' && call.arguments[0] === callback) ||
-      (call.expression.name.text === 'then' && call.arguments[1] === callback)
+      (call.expression.name.text === 'catch' &&
+        Expression.item(call.arguments, 0).mapOr(
+          false,
+          (item: ts.Expression): boolean => item === callback,
+        )) ||
+      (call.expression.name.text === 'then' &&
+        Expression.item(call.arguments, 1).mapOr(
+          false,
+          (item: ts.Expression): boolean => item === callback,
+        ))
     )
   }
 
@@ -160,12 +171,20 @@ export class StaticRules {
     const binding: Option<ts.VariableDeclaration> = Option.fromUndefined(clause.variableDeclaration)
     if (binding.isNone()) return false
     const { name, type }: ts.VariableDeclaration = binding.value
-    if (!ts.isIdentifier(name) || type?.kind !== ts.SyntaxKind.UnknownKeyword) return true
+    if (
+      !ts.isIdentifier(name) ||
+      Option.fromUndefined(type).mapOr(
+        true,
+        (annotation: ts.TypeNode): boolean => annotation.kind !== ts.SyntaxKind.UnknownKeyword,
+      )
+    )
+      return true
     const branches: readonly ts.IfStatement[] = clause.block.statements.filter(ts.isIfStatement)
     if (branches.length === 0) return false
     if (branches.length !== 1 || clause.block.statements.length !== 1) return true
-    let current: ReturnType<Option<ts.IfStatement>['toUndefined']> = branches[0]
-    if (typeof current === 'undefined') return false
+    const first: Option<ts.IfStatement> = Expression.item(branches, 0)
+    if (first.isNone()) return false
+    let current: ts.IfStatement = first.value
     for (;;) {
       if (!StaticRules.matchesException(current.expression, name.text)) return true
       const otherwise: Option<ts.Statement> = Option.fromUndefined(current.elseStatement)

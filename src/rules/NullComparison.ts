@@ -38,9 +38,13 @@ export class NullComparison {
       type.getConstructSignatures().length > 0 ||
       (symbol.isSome() &&
         symbol.value.name === 'Function' &&
-        symbol.value.declarations?.some((declaration: ts.Declaration): boolean =>
-          program.isSourceFileDefaultLibrary(declaration.getSourceFile()),
-        ) === true)
+        Expression.declarations(symbol.value).mapOr(
+          false,
+          (declarations: readonly ts.Declaration[]): boolean =>
+            declarations.some((declaration: ts.Declaration): boolean =>
+              program.isSourceFileDefaultLibrary(declaration.getSourceFile()),
+            ),
+        ))
     )
       return Option.Some('function')
     // An empty structural type also accepts primitives.
@@ -103,13 +107,20 @@ export class NullComparison {
       } else if (ts.isCaseClause(node)) {
         compare(node.expression, node.parent.parent.expression, node.expression, true)
       } else if (ts.isCallExpression(node)) {
-        const [left, right]: ts.NodeArray<ts.Expression> = node.arguments
+        const left: Option<ts.Expression> = Expression.item(node.arguments, 0)
+        const right: Option<ts.Expression> = Expression.item(node.arguments, 1)
         if (
-          typeof left !== 'undefined' &&
-          typeof right !== 'undefined' &&
-          TypeInformation.isObjectMethod(checker.getResolvedSignature(node)?.declaration, 'is')
+          left.isSome() &&
+          right.isSome() &&
+          TypeInformation.isObjectMethod(
+            Expression.signature(node, checker).flatMap(
+              (signature: ts.Signature): Option<ts.Node> =>
+                Option.fromUndefined(signature.declaration),
+            ),
+            'is',
+          )
         )
-          compare(node, left, right, true)
+          compare(node, left.value, right.value, true)
       }
       ts.forEachChild(node, visit)
     }
