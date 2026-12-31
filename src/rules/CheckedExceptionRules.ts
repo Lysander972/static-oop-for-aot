@@ -12,6 +12,11 @@ interface ExceptionType {
   readonly rethrowBinding: boolean
 }
 
+interface ExceptionRoots {
+  readonly checked: Option<ts.Type>
+  readonly unchecked: Option<ts.Type>
+}
+
 interface OptionTap {
   readonly payload: ts.Expression
   readonly callback: ts.Expression
@@ -42,10 +47,11 @@ interface Findings {
   readonly entries: Finding[]
   readonly redundant: Finding[]
   readonly caught: Map<ts.Symbol, readonly ExceptionType[]>
+  readonly roots: ExceptionRoots
 }
 
 export class CheckedExceptionRules {
-  private readonly root: Option<ts.Type>
+  private readonly roots: ExceptionRoots
   private readonly checker: ts.TypeChecker
   private readonly targets: CallTargets
   private readonly cache: WeakMap<ts.Node, readonly ExceptionType[]> = new WeakMap<
@@ -58,7 +64,10 @@ export class CheckedExceptionRules {
   >()
 
   public constructor(program: ts.Program) {
-    this.root = TypeInformation.exceptionType(program)
+    this.roots = {
+      checked: TypeInformation.exceptionType(program),
+      unchecked: TypeInformation.uncheckedExceptionType(program),
+    }
     this.checker = program.getTypeChecker()
     this.targets = new CallTargets(program)
   }
@@ -76,10 +85,11 @@ export class CheckedExceptionRules {
       bindings: new Map(),
       active: new Set(),
       cache: this.cache,
+      roots: this.roots,
     }
     this.results.set(source, findings)
-    if (this.root.isNone()) return findings
-    const root: ts.Type = this.root.value
+    if (this.roots.checked.isNone() && this.roots.unchecked.isNone()) return findings
+    const roots: ExceptionRoots = this.roots
     const visit = (node: ts.Node): void => {
       if (ts.isFunctionLike(node)) {
         switch (node.kind) {
@@ -91,12 +101,12 @@ export class CheckedExceptionRules {
           case ts.SyntaxKind.FunctionExpression:
           case ts.SyntaxKind.ArrowFunction:
             if (Option.fromUndefined(node.body).isSome())
-              CheckedExceptionRules.checkFunction(node, checker, root, findings)
+              CheckedExceptionRules.checkFunction(node, checker, roots, findings)
             else
-              CheckedExceptionRules.throwsTypes(node, checker, root, findings.entries)
+              CheckedExceptionRules.throwsTypes(node, checker, roots, findings.entries)
             break
           case ts.SyntaxKind.MethodSignature:
-            CheckedExceptionRules.throwsTypes(node, checker, root, findings.entries)
+            CheckedExceptionRules.throwsTypes(node, checker, roots, findings.entries)
             break
           case ts.SyntaxKind.CallSignature:
           case ts.SyntaxKind.ConstructSignature:
@@ -109,8 +119,8 @@ export class CheckedExceptionRules {
       }
       ts.forEachChild(node, visit)
     }
-    for (const effect of CheckedExceptionRules.effects(source, checker, root, findings)) {
-      if (!effect.rethrowBinding)
+    for (const effect of CheckedExceptionRules.effects(source, checker, roots, findings)) {
+      if (!effect.rethrowBinding && CheckedExceptionRules.isChecked(effect.type, checker, roots))
         findings.entries.push({
           position: effect.node.getStart(),
           message: '顶层必须捕获受检异常 ' + checker.typeToString(effect.type) + '。',
@@ -123,17 +133,17 @@ export class CheckedExceptionRules {
   private static checkFunction(
     declaration: ts.FunctionLikeDeclaration,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): void {
     const actual: readonly ExceptionType[] = CheckedExceptionRules.functionEffects(
       declaration,
       checker,
-      root,
+      roots,
       findings,
     )
     if (ts.isMethodDeclaration(declaration) && ts.isObjectLiteralExpression(declaration.parent)) {
-      CheckedExceptionRules.checkInterfaceContract(declaration, actual, checker, root, findings)
+      CheckedExceptionRules.checkInterfaceContract(declaration, actual, checker, roots, findings)
       return
     }
     if (
@@ -147,12 +157,12 @@ export class CheckedExceptionRules {
     const declared: readonly ExceptionType[] = CheckedExceptionRules.throwsTypes(
       declaration,
       checker,
-      root,
+      roots,
       findings.entries,
     )
     if (declared.length === 0 && !ts.isMethodDeclaration(declaration)) return
     if (declared.length !== 0 && ts.isMethodDeclaration(declaration))
-      CheckedExceptionRules.checkOverride(declaration, declared, checker, root, findings)
+      CheckedExceptionRules.checkOverride(declaration, declared, checker, roots, findings)
     const escaping: readonly ExceptionType[] = actual.filter(
       (exception: ExceptionType): boolean => !exception.rethrowBinding,
     )
@@ -177,6 +187,7 @@ export class CheckedExceptionRules {
     }
     const reported: Set<ts.Symbol> = new Set()
     for (const exception of escaping) {
+      if (!CheckedExceptionRules.isChecked(exception.type, checker, roots)) continue
       const symbol: Option<ts.Symbol> = Expression.typeSymbol(exception.type)
       assert(symbol.isSome())
       if (
@@ -208,7 +219,7 @@ export class CheckedExceptionRules {
     method: ts.MethodDeclaration,
     declared: readonly ExceptionType[],
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): void {
     if (!ts.isClassLike(method.parent) || ts.isPrivateIdentifier(method.name)) return
@@ -222,7 +233,7 @@ export class CheckedExceptionRules {
         heritage,
         name.value,
         checker,
-        root,
+        roots,
       )
       if (allowed.isNone()) continue
       CheckedExceptionRules.reportWidening(
@@ -239,7 +250,7 @@ export class CheckedExceptionRules {
     method: ts.MethodDeclaration,
     actual: readonly ExceptionType[],
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): void {
     const name: Option<string> = Expression.symbol(method.name, checker).map(
@@ -255,12 +266,13 @@ export class CheckedExceptionRules {
       context.value,
       name.value,
       checker,
-      root,
+      roots,
     )
     if (allowed.isNone()) return
     const escaping: ExceptionType[] = []
     for (const exception of actual) {
       if (exception.rethrowBinding) continue
+      if (!CheckedExceptionRules.isChecked(exception.type, checker, roots)) continue
       escaping.push({ ...exception, node: method.name })
     }
     CheckedExceptionRules.reportWidening(escaping, allowed.value, name.value, checker, findings)
@@ -292,18 +304,24 @@ export class CheckedExceptionRules {
     owner: ts.Type,
     name: string,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
   ): Option<readonly ExceptionType[]> {
     const published: Option<readonly ExceptionType[]> = CheckedExceptionRules.signatureContract(
       owner,
       name,
       checker,
-      root,
+      roots,
     )
     if (published.isSome()) return published
     for (const declaration of CheckedExceptionRules.memberDeclarations(owner, name))
       if (ts.isMethodDeclaration(declaration))
-        return Option.Some(CheckedExceptionRules.throwsTypes(declaration, checker, root))
+        return Option.Some(
+          CheckedExceptionRules.checkedOnly(
+            CheckedExceptionRules.throwsTypes(declaration, checker, roots),
+            checker,
+            roots,
+          ),
+        )
     return Option.None()
   }
 
@@ -320,6 +338,7 @@ export class CheckedExceptionRules {
   ): void {
     for (const item of declared)
       if (
+        CheckedExceptionRules.isChecked(item.type, checker, findings.roots) &&
         !allowed.some((parentType: ExceptionType): boolean =>
           CheckedExceptionRules.inherits(item.type, parentType.type, checker),
         )
@@ -425,7 +444,7 @@ export class CheckedExceptionRules {
   private static throwsTypes(
     declaration: ts.Node,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     errors: FindingList = [],
   ): readonly ExceptionType[] {
     if (
@@ -455,10 +474,14 @@ export class CheckedExceptionRules {
         continue
       }
       const type: ts.Type = checker.getTypeFromTypeNode(typeNode)
-      if (!type.isClass() || !CheckedExceptionRules.inherits(type, root, checker)) {
+      if (
+        !type.isClass() ||
+        (!CheckedExceptionRules.isChecked(type, checker, roots) &&
+          !CheckedExceptionRules.isUnchecked(type, checker, roots))
+      ) {
         errors.push({
           position: typeNode.getStart(),
-          message: '@throws 的异常类必须继承 CheckedException。',
+          message: '@throws 的异常类必须继承 CheckedException 或 UncheckedException。',
         })
         continue
       }
@@ -470,7 +493,7 @@ export class CheckedExceptionRules {
   private static effects(
     body: ts.Node,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
     argument: Option<ts.Expression> = Option.None(),
   ): readonly ExceptionType[] {
@@ -570,23 +593,23 @@ export class CheckedExceptionRules {
         const attempted: readonly ExceptionType[] = CheckedExceptionRules.effects(
           node.tryBlock,
           checker,
-          root,
+          roots,
           findings,
         )
         const caught: Option<ts.CatchClause> = Option.fromUndefined(node.catchClause)
         effects.push(
           ...(caught.isSome()
-            ? CheckedExceptionRules.catchEffects(caught.value, attempted, checker, root, findings)
+            ? CheckedExceptionRules.catchEffects(caught.value, attempted, checker, roots, findings)
             : attempted),
         )
         const finalizer: Option<ts.Block> = Option.fromUndefined(node.finallyBlock)
         if (finalizer.isSome())
-          effects.push(...CheckedExceptionRules.effects(finalizer.value, checker, root, findings))
+          effects.push(...CheckedExceptionRules.effects(finalizer.value, checker, roots, findings))
         return
       }
       if (ts.isThrowStatement(node))
         effects.push(
-          ...CheckedExceptionRules.throwEffects(node.expression, checker, root, findings),
+          ...CheckedExceptionRules.throwEffects(node.expression, checker, roots, findings),
         )
       if (
         ts.isBindingElement(node) &&
@@ -602,7 +625,7 @@ export class CheckedExceptionRules {
           for (const declaration of findings.targets.signatures.declarations(property)) {
             if (!ts.isGetAccessorDeclaration(declaration)) continue
             const target: CallTarget = { declaration, bindings: findings.bindings }
-            for (const effect of CheckedExceptionRules.invoke(target, [], checker, root, findings))
+            for (const effect of CheckedExceptionRules.invoke(target, [], checker, roots, findings))
               effects.push({ ...effect, node })
           }
         }
@@ -623,7 +646,7 @@ export class CheckedExceptionRules {
         ts.isPropertyAccessExpression(node) ||
         ts.isElementAccessExpression(node)
       ) {
-        for (const effect of CheckedExceptionRules.callEffects(node, checker, root, findings))
+        for (const effect of CheckedExceptionRules.callEffects(node, checker, roots, findings))
           effects.push({ ...effect, node })
       }
       ts.forEachChild(node, collect)
@@ -635,7 +658,7 @@ export class CheckedExceptionRules {
   private static throwEffects(
     expression: ts.Expression,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): readonly ExceptionType[] {
     const symbol: Option<ts.Symbol> = ts.isIdentifier(expression)
@@ -656,7 +679,7 @@ export class CheckedExceptionRules {
     const thrown: readonly ExceptionType[] = CheckedExceptionRules.expressionTypes(
       expression,
       checker,
-      root,
+      roots,
     )
     if (
       thrown.length === 0 &&
@@ -701,7 +724,7 @@ export class CheckedExceptionRules {
   private static functionEffects(
     declaration: ts.FunctionLikeDeclaration,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
     args: Option<readonly ts.Expression[]> = Option.None(),
   ): readonly ExceptionType[] {
@@ -720,22 +743,22 @@ export class CheckedExceptionRules {
           ...CheckedExceptionRules.effects(
             parameter.name,
             checker,
-            root,
+            roots,
             findings,
             argument.isSome() ? argument : Option.fromUndefined(parameter.initializer),
           ),
         )
       const initial: Option<ts.Expression> = Option.fromUndefined(parameter.initializer)
       if (initial.isSome() && findings.targets.mayBeUndefined(argument, findings.bindings))
-        effects.push(...CheckedExceptionRules.effects(initial.value, checker, root, findings))
+        effects.push(...CheckedExceptionRules.effects(initial.value, checker, roots, findings))
     }
     if (ts.isConstructorDeclaration(declaration))
       effects.push(
-        ...CheckedExceptionRules.initializers(declaration.parent, checker, root, findings),
+        ...CheckedExceptionRules.initializers(declaration.parent, checker, roots, findings),
       )
     const body: Option<ts.ConciseBody> = Option.fromUndefined(declaration.body)
     if (body.isSome())
-      effects.push(...CheckedExceptionRules.effects(body.value, checker, root, findings))
+      effects.push(...CheckedExceptionRules.effects(body.value, checker, roots, findings))
     return effects.filter((effect: ExceptionType): boolean => !effect.rethrowBinding)
   }
 
@@ -743,7 +766,7 @@ export class CheckedExceptionRules {
     target: CallTarget,
     args: readonly ts.Expression[],
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
     site: Option<ts.Node> = Option.None(),
   ): readonly ExceptionType[] {
@@ -755,7 +778,11 @@ export class CheckedExceptionRules {
         ts.isSetAccessorDeclaration(declaration)) &&
       ts.isClassLike(declaration.parent)
     const declared: readonly ExceptionType[] = published
-      ? CheckedExceptionRules.throwsTypes(declaration, checker, root)
+      ? CheckedExceptionRules.checkedOnly(
+          CheckedExceptionRules.throwsTypes(declaration, checker, roots),
+          checker,
+          roots,
+        )
       : []
     if (findings.active.has(declaration)) return declared
     const bound: Option<readonly ts.Expression[]> = Option.fromUndefined(target.bound)
@@ -805,7 +832,7 @@ export class CheckedExceptionRules {
           CheckedExceptionRules.functionEffects(
             declaration,
             checker,
-            root,
+            roots,
             context,
             Option.Some(supplied),
           ),
@@ -830,7 +857,7 @@ export class CheckedExceptionRules {
   private static initializers(
     owner: ts.ClassLikeDeclaration,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): readonly ExceptionType[] {
     const effects: ExceptionType[] = []
@@ -838,7 +865,7 @@ export class CheckedExceptionRules {
       if (ts.isPropertyDeclaration(member) && !CheckedExceptionRules.isStatic(member)) {
         const initial: Option<ts.Expression> = Option.fromUndefined(member.initializer)
         if (initial.isSome())
-          effects.push(...CheckedExceptionRules.effects(initial.value, checker, root, findings))
+          effects.push(...CheckedExceptionRules.effects(initial.value, checker, roots, findings))
       }
     return effects
   }
@@ -847,7 +874,7 @@ export class CheckedExceptionRules {
     owner: ts.ClassLikeDeclaration,
     args: readonly ts.Expression[],
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): readonly ExceptionType[] {
     if (findings.active.has(owner)) return []
@@ -862,9 +889,9 @@ export class CheckedExceptionRules {
     )
     if (constructor.isSome()) {
       const target: CallTarget = { declaration: constructor.value, bindings: findings.bindings }
-      effects.push(...CheckedExceptionRules.invoke(target, args, checker, root, findings))
+      effects.push(...CheckedExceptionRules.invoke(target, args, checker, roots, findings))
     } else {
-      effects.push(...CheckedExceptionRules.initializers(owner, checker, root, findings))
+      effects.push(...CheckedExceptionRules.initializers(owner, checker, roots, findings))
       const base: Option<ts.ExpressionWithTypeArguments> =
         CheckedExceptionRules.extendsType(owner)
       const parent: Option<ts.Declaration> = base.flatMap(
@@ -876,7 +903,7 @@ export class CheckedExceptionRules {
       )
       if (parent.isSome() && ts.isClassLike(parent.value))
         effects.push(
-          ...CheckedExceptionRules.construction(parent.value, args, checker, root, findings),
+          ...CheckedExceptionRules.construction(parent.value, args, checker, roots, findings),
         )
     }
     findings.active.delete(owner)
@@ -887,7 +914,7 @@ export class CheckedExceptionRules {
   private static callEffects(
     node: ts.Node,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): readonly ExceptionType[] {
     const { targets, bindings }: Findings = findings
@@ -922,7 +949,7 @@ export class CheckedExceptionRules {
               { declaration, bindings: scope },
               [],
               checker,
-              root,
+              roots,
               findings,
             ),
           )
@@ -932,7 +959,7 @@ export class CheckedExceptionRules {
               { declaration, bindings: scope },
               ts.isBinaryExpression(parent) && assignment ? [parent.right] : [],
               checker,
-              root,
+              roots,
               findings,
             ),
           )
@@ -976,13 +1003,13 @@ export class CheckedExceptionRules {
       const signature: Option<readonly ExceptionType[]> = CheckedExceptionRules.signatureCall(
         node,
         checker,
-        root,
+        roots,
       )
       if (signature.isSome()) return signature.value
       const iteration: Option<readonly CallTarget[]> = targets.iteration(node, bindings)
       if (iteration.isSome())
         return iteration.value.flatMap((target: CallTarget): readonly ExceptionType[] =>
-          CheckedExceptionRules.invoke(target, [], checker, root, findings, Option.Some(node)),
+          CheckedExceptionRules.invoke(target, [], checker, roots, findings, Option.Some(node)),
         )
       if (targets.boxedFactory(node)) return []
       const tap: Option<OptionTap> = targets.optionTap(node, bindings)
@@ -1001,7 +1028,7 @@ export class CheckedExceptionRules {
               { ...callback, bindings: bound },
               [],
               checker,
-              root,
+              roots,
               findings,
               Option.Some(node),
             ),
@@ -1033,10 +1060,10 @@ export class CheckedExceptionRules {
         (symbol: ts.Symbol): Option<ts.Declaration> => Option.fromUndefined(symbol.valueDeclaration),
       )
       if (owner.isSome() && ts.isClassLike(owner.value))
-        return CheckedExceptionRules.construction(owner.value, args, checker, root, findings)
+        return CheckedExceptionRules.construction(owner.value, args, checker, roots, findings)
       const constructed: Option<ts.ClassLikeDeclaration> = Expression.constructedClass(node, checker)
       if (constructed.isSome())
-        return CheckedExceptionRules.construction(constructed.value, args, checker, root, findings)
+        return CheckedExceptionRules.construction(constructed.value, args, checker, roots, findings)
       const signature: Option<NonNullable<ts.Signature['declaration']>> =
         Expression.signatureDeclaration(node, checker)
       if (
@@ -1049,14 +1076,14 @@ export class CheckedExceptionRules {
           .filter(ts.isClassLike)
         if (classes.length !== 0)
           return classes.flatMap((item: ts.ClassLikeDeclaration): readonly ExceptionType[] =>
-            CheckedExceptionRules.construction(item, args, checker, root, findings),
+            CheckedExceptionRules.construction(item, args, checker, roots, findings),
           )
       }
     }
     const resolved: readonly CallTarget[] = targets.resolve(callee, bindings)
     if (resolved.length !== 0 || targets.knownSelection(callee))
       return resolved.flatMap((target: CallTarget): readonly ExceptionType[] =>
-        CheckedExceptionRules.invoke(target, args, checker, root, findings, Option.Some(node)),
+        CheckedExceptionRules.invoke(target, args, checker, roots, findings, Option.Some(node)),
       )
     const implementation: Option<ts.FunctionLikeDeclaration> = Expression.signatureDeclaration(
       node,
@@ -1069,7 +1096,7 @@ export class CheckedExceptionRules {
         { declaration: implementation.value, bindings },
         args,
         checker,
-        root,
+        roots,
         findings,
         Option.Some(node),
       )
@@ -1081,7 +1108,7 @@ export class CheckedExceptionRules {
       if (type.isNone() || type.value.getNonNullableType().getCallSignatures().length === 0)
         continue
       for (const target of targets.resolve(argument, bindings))
-        effects.push(...CheckedExceptionRules.invoke(target, [], checker, root, findings))
+        effects.push(...CheckedExceptionRules.invoke(target, [], checker, roots, findings))
     }
     return effects
   }
@@ -1090,22 +1117,25 @@ export class CheckedExceptionRules {
     clause: ts.CatchClause,
     attempted: readonly ExceptionType[],
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
     findings: Findings,
   ): readonly ExceptionType[] {
     const binding: Option<ts.VariableDeclaration> = Option.fromUndefined(clause.variableDeclaration)
-    const rootBranches: readonly ts.IfStatement[] = clause.block.statements
+    const typedBranches: readonly ts.IfStatement[] = clause.block.statements
       .filter(ts.isIfStatement)
       .filter((branch: ts.IfStatement): boolean =>
-        CheckedExceptionRules.branchType(branch.expression, binding, checker, root).isSome(),
+        CheckedExceptionRules.branchType(branch.expression, binding, checker, roots).isSome(),
       )
-    if (attempted.length === 0 && rootBranches.length === 0)
-      return CheckedExceptionRules.effects(clause.block, checker, root, findings)
+    const checkedAttempted: boolean = attempted.some((exception: ExceptionType): boolean =>
+      CheckedExceptionRules.isChecked(exception.type, checker, roots),
+    )
+    if (!checkedAttempted && typedBranches.length === 0)
+      return CheckedExceptionRules.effects(clause.block, checker, roots, findings)
     const parsed: Option<CatchDispatch> = CheckedExceptionRules.dispatch(
       clause,
       binding,
       checker,
-      root,
+      roots,
     )
     if (parsed.isNone()) {
       findings.entries.push({
@@ -1114,7 +1144,7 @@ export class CheckedExceptionRules {
       })
       return [
         ...attempted,
-        ...CheckedExceptionRules.effects(clause.block, checker, root, findings).filter(
+        ...CheckedExceptionRules.effects(clause.block, checker, roots, findings).filter(
           (effect: ExceptionType): boolean => !effect.rethrowBinding,
         ),
       ]
@@ -1150,7 +1180,7 @@ export class CheckedExceptionRules {
           matching.push({ ...exception, type })
       }
       findings.caught.set(symbol.value, matching)
-      uncovered.push(...CheckedExceptionRules.effects(branch.body, checker, root, findings))
+      uncovered.push(...CheckedExceptionRules.effects(branch.body, checker, roots, findings))
       findings.caught.delete(symbol.value)
       earlier.push(branch.type)
     }
@@ -1166,6 +1196,7 @@ export class CheckedExceptionRules {
   ): ExceptionType[] {
     const uncovered: ExceptionType[] = []
     for (const exception of attempted) {
+      if (!CheckedExceptionRules.isChecked(exception.type, checker, findings.roots)) continue
       const branch: Option<CatchBranch> = Option.fromUndefined(
         branches.find((candidate: CatchBranch): boolean =>
           CheckedExceptionRules.inherits(exception.type, candidate.type, checker),
@@ -1203,7 +1234,7 @@ export class CheckedExceptionRules {
     clause: ts.CatchClause,
     binding: Option<ts.VariableDeclaration>,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
   ): Option<CatchDispatch> {
     if (
       binding.isNone() ||
@@ -1227,7 +1258,7 @@ export class CheckedExceptionRules {
         current.expression,
         binding,
         checker,
-        root,
+        roots,
       )
       if (type.isNone()) return Option.None()
       branches.push({ type: type.value, body: current.thenStatement })
@@ -1255,7 +1286,7 @@ export class CheckedExceptionRules {
     expression: ts.Expression,
     binding: Option<ts.VariableDeclaration>,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
   ): Option<ts.Type> {
     if (
       binding.isNone() ||
@@ -1272,18 +1303,24 @@ export class CheckedExceptionRules {
     const signature: Option<ts.Signature> = Expression.item(signatures, 0)
     if (signature.isNone()) return Option.None()
     const type: ts.Type = checker.getReturnTypeOfSignature(signature.value)
-    return CheckedExceptionRules.inherits(type, root, checker) ? Option.Some(type) : Option.None()
+    return CheckedExceptionRules.isCatchType(type, checker, roots)
+      ? Option.Some(type)
+      : Option.None()
   }
 
   private static expressionTypes(
     expression: ts.Expression,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
   ): readonly ExceptionType[] {
     const type: ts.Type = checker.getTypeAtLocation(expression)
     const members: readonly ts.Type[] = type.isUnion() ? type.types : [type]
     return members
-      .filter((member: ts.Type): boolean => CheckedExceptionRules.inherits(member, root, checker))
+      .filter(
+        (member: ts.Type): boolean =>
+          CheckedExceptionRules.isChecked(member, checker, roots) ||
+          CheckedExceptionRules.isUnchecked(member, checker, roots),
+      )
       .map(
         (member: ts.Type): ExceptionType => ({
           type: member,
@@ -1335,6 +1372,52 @@ export class CheckedExceptionRules {
     )
   }
 
+  private static checkedOnly(
+    declared: readonly ExceptionType[],
+    checker: ts.TypeChecker,
+    roots: ExceptionRoots,
+  ): readonly ExceptionType[] {
+    return declared.filter((item: ExceptionType): boolean =>
+      CheckedExceptionRules.isChecked(item.type, checker, roots),
+    )
+  }
+
+  private static isChecked(type: ts.Type, checker: ts.TypeChecker, roots: ExceptionRoots): boolean {
+    return roots.checked.mapOr(false, (root: ts.Type): boolean =>
+      CheckedExceptionRules.inherits(type, root, checker),
+    )
+  }
+
+  private static isUnchecked(
+    type: ts.Type,
+    checker: ts.TypeChecker,
+    roots: ExceptionRoots,
+  ): boolean {
+    return roots.unchecked.mapOr(false, (root: ts.Type): boolean =>
+      CheckedExceptionRules.inherits(type, root, checker),
+    )
+  }
+
+  private static isCatchType(type: ts.Type, checker: ts.TypeChecker, roots: ExceptionRoots): boolean {
+    return (
+      CheckedExceptionRules.isChecked(type, checker, roots) ||
+      CheckedExceptionRules.isUnchecked(type, checker, roots) ||
+      CheckedExceptionRules.isTypeError(type)
+    )
+  }
+
+  private static isTypeError(type: ts.Type): boolean {
+    const symbol: Option<ts.Symbol> = Expression.typeSymbol(type)
+    if (symbol.isNone() || symbol.value.name !== 'TypeError') return false
+    return Expression.declarations(symbol.value).mapOr(
+      false,
+      (declarations: readonly ts.Declaration[]): boolean =>
+        declarations.some(
+          (declaration: ts.Declaration): boolean => declaration.getSourceFile().isDeclarationFile,
+        ),
+    )
+  }
+
   private static inherits(type: ts.Type, parent: ts.Type, checker: ts.TypeChecker): boolean {
     const parentSymbol: Option<ts.Symbol> = Expression.typeSymbol(parent)
     const pending: ts.Type[] = [type]
@@ -1362,7 +1445,7 @@ export class CheckedExceptionRules {
   private static signatureCall(
     node: ts.CallExpression,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
   ): Option<readonly ExceptionType[]> {
     const callee: ts.Expression = Expression.memberExpression(node.expression)
     if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee))
@@ -1377,7 +1460,7 @@ export class CheckedExceptionRules {
       checker.getTypeAtLocation(callee.expression),
       name.value,
       checker,
-      root,
+      roots,
     )
   }
 
@@ -1385,17 +1468,29 @@ export class CheckedExceptionRules {
     owner: ts.Type,
     name: string,
     checker: ts.TypeChecker,
-    root: ts.Type,
+    roots: ExceptionRoots,
   ): Option<readonly ExceptionType[]> {
     for (const declaration of CheckedExceptionRules.memberDeclarations(owner, name)) {
       if (ts.isMethodSignature(declaration) && !declaration.getSourceFile().isDeclarationFile)
-        return Option.Some(CheckedExceptionRules.throwsTypes(declaration, checker, root))
+        return Option.Some(
+          CheckedExceptionRules.checkedOnly(
+            CheckedExceptionRules.throwsTypes(declaration, checker, roots),
+            checker,
+            roots,
+          ),
+        )
       if (
         ts.isMethodDeclaration(declaration) &&
         Option.fromUndefined(declaration.body).isNone() &&
         (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Abstract) !== 0
       )
-        return Option.Some(CheckedExceptionRules.throwsTypes(declaration, checker, root))
+        return Option.Some(
+          CheckedExceptionRules.checkedOnly(
+            CheckedExceptionRules.throwsTypes(declaration, checker, roots),
+            checker,
+            roots,
+          ),
+        )
     }
     return Option.None()
   }

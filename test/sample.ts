@@ -1,4 +1,4 @@
-import { CheckedException, Option as O } from 'static-oop-for-aot'
+import { CheckedException, Option as O, UncheckedException } from 'static-oop-for-aot'
 export class DomainError extends CheckedException {
   private readonly domain = true
 }
@@ -7,6 +7,9 @@ class ReadError extends DomainError {
 }
 class DetailError extends ReadError {
   private readonly detail = true
+}
+class Bug extends UncheckedException {
+  private readonly bug = true
 }
 
 export class Reader {
@@ -72,7 +75,7 @@ export class Reader {
   }
 
   unchecked(): void {
-    throw new TypeError()
+    throw new Bug()
   }
 }
 

@@ -15,10 +15,10 @@
 未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、`declare`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。`import type` 与 `import { type X }` 属于导入，允许。
 
 - 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出和 `export { } from` 再导出。`export default` 可导出允许的声明或表达式。默认导出函数声明需要启用 `allowDefaultFunction`。
-- 声明只允许：类方法、构造器、访问器、私有可变字段、公开只读字段、方法内局部变量、局部箭头和函数表达式。受检异常用官方 JSDoc `@throws {异常类}` 声明。
+- 声明只允许：类方法、构造器、访问器、私有可变字段、公开只读字段、方法内局部变量、局部箭头和函数表达式。受检异常用官方 JSDoc `@throws {异常类}` 声明。非受检异常可以抛出，也可以用同一标签作可选说明。
 - 语句只允许：块、`if`、`switch`、`for`、`for...of`、`while`、`do`、`return`、`throw`、`try/catch`、`break`、`continue`、表达式语句、局部声明。
 - 表达式只允许：字面量、标识符、`this`、`super`、具名成员、列表数值下标、调用、`new`、`===`/`!==`、算术与比较、位运算、`&&`/`||`、对应复合赋值、三元、对象与数组字面量、展开、解构、`instanceof`、受约束的 `typeof`、`satisfies`。`!`、`&&`、`||`、`&&=`、`||=`、`if`/`while`/`do`/`for` 条件与三元条件必须是布尔值。
-- 类型只允许：`interface`、`enum`、`class`、普通类型参数和约束、只读集合、`Option`、具名业务异常。
+- 类型只允许：`interface`、`enum`、`class`、普通类型参数和约束、只读集合、`Option`、具名受检异常、具名非受检异常。
 
 ### 库符号集合
 
@@ -42,7 +42,7 @@
 **约定库允许：**
 
 - `typescript`：编译器 API 的全部导出和成员
-- `static-oop-for-aot`：`CheckedException`、`Dict`、`Result`，以及 `Option.fromUndefined`、`fromNullable`、`fromNull`、`fromPredicate`、`Some`、`None`、`isSome`、`isNone`、`match`、`tapSome`、`getOr`、`get`、`map`、`flatMap`、`filter`、`orElse`、`mapOr`、`equals`、`all`
+- `static-oop-for-aot`：`CheckedException`、`UncheckedException`、`Dict`、`Result`，以及 `Option.fromUndefined`、`fromNullable`、`fromNull`、`fromPredicate`、`Some`、`None`、`isSome`、`isNone`、`match`、`tapSome`、`getOr`、`get`、`map`、`flatMap`、`filter`、`orElse`、`mapOr`、`equals`、`all`
 
 默认库与约定库中其余符号一律拒绝。包括 `Object.keys`、`values`、`entries`、`fromEntries`、`hasOwn`、`getOwnPropertyDescriptor`、`getOwnPropertyDescriptors`、`getOwnPropertyNames`、`getOwnPropertySymbols`、`freeze`、`seal`、`preventExtensions`、`isFrozen`、`isSealed`、`isExtensible`、`groupBy`、`Object(...)`、`new Object(...)`、`Reflect`、`Proxy`、`JSON.parse`、`RegExp.exec`、`String.match`、`Partial`、`Record`、裸 `Error` 构造器、`Function` 构造器、`Boolean(...)`。
 
@@ -156,10 +156,10 @@ export class Update {
 
 | 规则 | 接受 | 拒绝 |
 | --- | --- | --- |
-| `named-errors` | 具名业务异常 | 直接使用裸内置错误构造器作为业务错误 |
-| `checked-exceptions` | 捕获或在所属声明上用官方 JSDoc `@throws {异常类}` 覆盖全部逸出受检异常。父类异常覆盖子类 | 漏声明、非法异常类型、顶层未处理、重写或实现扩大基类、抽象方法或接口的异常范围、JSDoc `import()` |
-| `no-redundant-throws` | 仅声明可能逸出的类型 | 重复类型、已由父类覆盖的子类、已处理或不会逸出的类型 |
-| `catch-dispatch` | 绑定为 `unknown`，类型分派从具体到一般，末尾 `else` 原样重抛 | 错误的绑定类型、非类型分派、丢失原异常。分支顺序和受检类型覆盖由异常检查共同验证 |
+| `named-errors` | 具名业务异常，包括继承 `CheckedException` 或 `UncheckedException` 的自定义类型 | 直接使用裸内置错误构造器作为业务错误 |
+| `checked-exceptions` | 捕获或在所属声明上用官方 JSDoc `@throws {异常类}` 覆盖全部逸出受检异常。父类异常覆盖子类。抛出 `UncheckedException` 子类不要求声明或捕获 | 漏声明受检异常、非法异常类型、顶层未处理受检异常、重写或实现扩大基类、抽象方法或接口的受检异常范围、JSDoc `import()` |
+| `no-redundant-throws` | 仅声明可能逸出的受检或非受检类型 | 重复类型、已由父类覆盖的子类、已处理或不会逸出的类型 |
+| `catch-dispatch` | 绑定为 `unknown`，类型分派从具体到一般，末尾 `else` 原样重抛。分支可以是受检异常、非受检异常或 `TypeError` | 错误的绑定类型、非类型分派、丢失原异常。分支顺序和受检类型覆盖由异常检查共同验证 |
 | `require-fallback-reason` | 所属方法、构造器或访问器上逐处说明 `@fallback` 理由 | `??`、`??=` 缺少登记，空理由或借用外层登记 |
 | `no-redundant-option` | 变量或字段可能写入 `None` | 变量或字段的所有赋值都保证为 `Some`，必须移除 `Option` 包装 |
 | `no-redundant-nullable` | 存在可能缺值的赋值路径 | 变量或字段的所有赋值都非空，必须移除多余的 `null`、`undefined` 或字段 `?` 标注 |
@@ -168,7 +168,7 @@ export class Update {
 
 `typeof` 检查覆盖 `object`、`function`、`string`、`number`、`boolean`、`bigint`、`symbol` 和 `undefined`。例如，数组和 `null` 的结果都是 `'object'`，两者的联合类型再判 `'object'` 就是冗余判断。若已在分支中收窄为字符串，再判 `'string'` 或 `'number'` 都会报错。
 
-实例及静态方法、接口方法、抽象方法、构造器、访问器和重载签名统一使用官方 JSDoc `@throws {异常类}`。重载共享实现声明。构造器、访问器、对象方法、箭头和函数表达式从执行位置传递异常；构造器和访问器若写了 `@throws`，按该声明检查。接口方法和抽象方法未写则不逸出受检异常。`jsdoc/require-throws-type` 要求标签带类型。`jsdoc/no-undefined-types` 要求类型名能在当前文件解析，并把该引用计入导入和本地声明的使用。禁止在 JSDoc 中写 `import()` 或 `@import`。调用接口或抽象方法时按该签名契约传递异常。实现和重写不得扩大基类、抽象方法或接口已给出的范围。保存、复制或返回回调本身不执行回调。调用时检查当时可达的元素，副本后续写入与原集合分开。
+实例及静态方法、接口方法、抽象方法、构造器、访问器和重载签名统一使用官方 JSDoc `@throws {异常类}`。受检异常类继承 `CheckedException`，非受检异常类继承 `UncheckedException`。非受检异常按 Java `RuntimeException` 处理：可以抛出、可以捕获，调用方不必声明或处理；`@throws` 对非受检异常是可选说明。重载共享实现声明。构造器、访问器、对象方法、箭头和函数表达式从执行位置传递异常；构造器和访问器若写了 `@throws`，按该声明检查。接口方法和抽象方法未写则不逸出受检异常。`jsdoc/require-throws-type` 要求标签带类型。`jsdoc/no-undefined-types` 要求类型名能在当前文件解析，并把该引用计入导入和本地声明的使用。禁止在 JSDoc 中写 `import()` 或 `@import`。调用接口或抽象方法时按该签名契约传递受检异常。实现和重写不得扩大基类、抽象方法或接口已给出的受检范围，可以新增非受检异常。保存、复制或返回回调本身不执行回调。调用时检查当时可达的元素，副本后续写入与原集合分开。
 
 | 代码形态 | 执行时机 |
 | --- | --- |

@@ -86,10 +86,10 @@ and the unmatched path. Expanding the length with arithmetic also creates holes.
 
 ## Checked exceptions
 
-Import `CheckedException` from this package. Declare escaping checked exceptions with official JSDoc `@throws {Type}`.
+Import `CheckedException` and `UncheckedException` from this package. Declare escaping checked exceptions with official JSDoc `@throws {Type}`. Unchecked exceptions follow Java `RuntimeException`: throw them without a declaration, and document them with `@throws` only when useful.
 
 ```ts
-import { CheckedException } from 'static-oop-for-aot'
+import { CheckedException, UncheckedException } from 'static-oop-for-aot'
 
 class ReadFailure extends CheckedException {
   private readonly path: string
@@ -99,17 +99,31 @@ class ReadFailure extends CheckedException {
   }
 }
 
+class InvalidState extends UncheckedException {
+  private readonly reason: string
+  public constructor(reason: string) {
+    super(reason)
+    this.reason = reason
+  }
+}
+
 class Reader {
   /** @throws {ReadFailure} */
   public static read(path: string): void {
     if (path.length === 0) throw new ReadFailure(path)
+  }
+
+  public static requireReady(ready: boolean): void {
+    if (!ready) throw new InvalidState('not ready')
   }
 }
 ```
 
 - `static-oop/checked-exceptions` checks direct throws, calls, typed catches and rethrows.
   Use one `@throws {A}` tag per class. A superclass covers its subclasses.
-  Each exception class must extend `CheckedException`.
+  Checked exception classes extend `CheckedException`. Unchecked exception classes
+  extend `UncheckedException`. Callers must catch or declare checked exceptions.
+  Unchecked exceptions may escape without `@throws`.
   Functions, arrows, object literal methods, constructors and accessors infer escaping
   exceptions. A caller must catch them or declare them on the enclosing class method.
   Top-level code must catch them. Constructing an instance includes its field initializers.
@@ -123,7 +137,8 @@ class Reader {
   and marks that import or local declaration as used.
   JSDoc `import()` and `@import` are rejected.
   Calls through an interface or abstract method use that signature contract.
-  Overrides and implementations may narrow the inherited list and must not widen it.
+  Overrides and implementations may narrow the inherited checked list and must not widen it.
+  They may add unchecked exceptions.
   Tuple indexing, array arguments, spread, `for...of` and `forEach` propagate exceptions
   when the selected callback runs. Storing a callback does not invoke it.
   The checker follows local array replacements, slices, conditional selections and

@@ -424,6 +424,7 @@ export class ClosedWorld {
     if (pack === 'static-oop-for-aot')
       return (
         member === 'CheckedException' ||
+        member === 'UncheckedException' ||
         member === 'Dict' ||
         member === 'Result' ||
         ClosedWorld.optionMembers.has(member)

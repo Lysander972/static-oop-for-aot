@@ -981,6 +981,50 @@ test('invalid JSDoc throws types are diagnosed by the checked rule and jsdoc rul
   assert.deepEqual(select('no-reflection', result), [])
 })
 
+test('unchecked exceptions may escape, be documented, and widen overrides', () => {
+  const source = [
+    "import { CheckedException, UncheckedException } from 'static-oop-for-aot'",
+    'class Failure extends CheckedException { private readonly id: number = 1 }',
+    'class Bug extends UncheckedException { private readonly id: number = 1 }',
+    'class Detail extends Bug { private readonly detail: number = 1 }',
+    'class Base {',
+    '  public run(): void {}',
+    '}',
+    'class Child extends Base {',
+    '  public override run(): void { throw new Bug() }',
+    '}',
+    'class Service {',
+    '  public fail(): void { throw new Bug() }',
+    '  /** @throws {Bug} */ documented(): void { throw new Detail() }',
+    '  /** @throws {Bug} */ unused(): void {}',
+    '  /** @throws {Failure} */ mixed(): void {',
+    '    this.fail()',
+    '    throw new Failure()',
+    '  }',
+    '  public caught(): void {',
+    '    try { this.fail() }',
+    '    catch (e: unknown) {',
+    '      if (e instanceof Bug) return',
+    '      else { throw e }',
+    '    }',
+    '  }',
+    '}',
+    'throw new Bug()',
+  ].join('\n')
+  const host = ts.createCompilerHost(program.getCompilerOptions())
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => resolve(path) === fileName
+    ? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true) : load(path, ...args)
+  const typed = ts.createProgram([fileName], program.getCompilerOptions(), host)
+  assert.deepEqual(ts.getPreEmitDiagnostics(typed).map(d => d.messageText), [])
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [typed]}, rules: 'all'}), fileName)
+  assert.deepEqual(result.filter(d => d.fatal), [])
+  assert.deepEqual(select('checked-exceptions', result), [])
+  assert.deepEqual(select('closed-world', result), [])
+  assert.deepEqual(select('named-errors', result), [])
+  assert.deepEqual(select('no-redundant-throws', result).map(d => d.line), [14])
+})
+
 test('ESLint controls the namespace, severity and suppression', () => {
   const config = {files:['**/*.ts'], languageOptions:{parser:tseslint.parser}, plugins:{custom:plugin}, rules:{'custom/no-type-alias':'warn'}}
   const result = linter.verify('type Input = number',config,'sample.ts')

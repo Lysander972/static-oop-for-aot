@@ -25,6 +25,14 @@ export class TypeInformation {
   }
 
   public static exceptionType(program: ts.Program): Option<ts.Type> {
+    return TypeInformation.packageExport(program, 'CheckedException')
+  }
+
+  public static uncheckedExceptionType(program: ts.Program): Option<ts.Type> {
+    return TypeInformation.packageExport(program, 'UncheckedException')
+  }
+
+  private static packageExport(program: ts.Program, name: string): Option<ts.Type> {
     const checker: ts.TypeChecker = program.getTypeChecker()
     for (const file of program.getSourceFiles()) {
       if (!file.text.includes(TypeInformation.definitions)) continue
@@ -44,7 +52,7 @@ export class TypeInformation {
         const root: Option<ts.Symbol> = Option.fromUndefined(
           checker
             .getExportsOfModule(module.value)
-            .find((item: ts.Symbol): boolean => item.name === 'CheckedException'),
+            .find((item: ts.Symbol): boolean => item.name === name),
         )
         if (root.isSome()) return Option.Some(checker.getDeclaredTypeOfSymbol(root.value))
       }
