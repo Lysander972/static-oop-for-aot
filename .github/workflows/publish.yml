@@ -23,16 +23,13 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
-      - run: |
-          npm pack --json > package-info.json
-          jq -r '.packages["node_modules/@lilysandros/checked-exceptions"].version' package-lock.json > definitions-version.txt
+      - run: npm pack --json > package-info.json
       - uses: actions/upload-artifact@v7
         with:
           name: npm-package
           path: |
             *.tgz
             package-info.json
-            definitions-version.txt
           if-no-files-found: error
 
   publish:
@@ -57,17 +54,6 @@ jobs:
           name=$(jq -r '.[0].name' package-info.json)
           version=$(jq -r '.[0].version' package-info.json)
           archive=$(jq -r '.[0].filename' package-info.json)
-          # Publish the checker to npm after its public definitions are available there.
-          dependency=$(<definitions-version.txt)
-          status=$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@lilysandros%2fchecked-exceptions/$dependency")
-          case "$status" in
-            200) ;;
-            404)
-              echo "npm publish skipped. Waiting for @lilysandros/checked-exceptions@$dependency on npm." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-              ;;
-            *) echo "Registry lookup failed with HTTP $status" >&2; exit 1 ;;
-          esac
           versions=$(npm view "$name" versions --json --prefer-online)
           if jq -e --arg v "$version" 'index($v) != null' <<< "$versions" > /dev/null; then
             echo "$name@$version is already published"
