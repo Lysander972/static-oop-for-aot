@@ -257,7 +257,7 @@ export class ClosedWorld {
     name: string,
   ): boolean {
     const file: ts.SourceFile = declaration.getSourceFile()
-    if (program.isSourceFileDefaultLibrary(file))
+    if (ClosedWorld.standardLibrary(file, program))
       return !ClosedWorld.allowedDefault(declaration, name, whitelist)
     const pack: Option<string> = ClosedWorld.packageName(file.fileName)
     if (pack.isNone()) return false
@@ -265,6 +265,13 @@ export class ClosedWorld {
       pack.value,
       ClosedWorld.exportName(declaration, name),
       whitelist,
+    )
+  }
+
+  private static standardLibrary(file: ts.SourceFile, program: ts.Program): boolean {
+    return (
+      program.isSourceFileDefaultLibrary(file) ||
+      file.fileName.replaceAll('\\\\', '/').includes('/typescript/lib/')
     )
   }
 
@@ -510,6 +517,8 @@ export class ClosedWorld {
     'slice',
     'map',
     'filter',
+    'reduce',
+    'reduceRight',
     'forEach',
     'concat',
     'reverse',
@@ -533,6 +542,12 @@ export class ClosedWorld {
     'values',
     'entries',
     'isArray',
+    'toReversed',
+    'toSorted',
+    'toSpliced',
+    'with',
+    'toString',
+    'toLocaleString',
   ])
 
   private static readonly mapMembers: ReadonlySet<string> = new Set([
@@ -615,8 +630,14 @@ export class ClosedWorld {
     'split',
     'replace',
     'replaceAll',
+    'search',
+    'normalize',
+    'isWellFormed',
+    'toWellFormed',
     'localeCompare',
     'at',
+    'toString',
+    'valueOf',
   ])
 
   private static readonly promiseMembers: ReadonlySet<string> = new Set([

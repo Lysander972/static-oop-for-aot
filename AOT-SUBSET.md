@@ -24,7 +24,7 @@
 
 **默认库允许：**
 
-- `Array` / `ReadonlyArray`：`length`、`push`、`pop`、`shift`、`unshift`、`splice`、`slice`、`map`、`filter`、`forEach`、`concat`、`reverse`、`sort`、`fill`、`copyWithin`、`at`、`find`、`findLast`、`findIndex`、`findLastIndex`、`some`、`every`、`includes`、`indexOf`、`lastIndexOf`、`flatMap`、`flat`、`join`、`keys`、`values`、`entries`、`Array.from`、`Array.isArray`
+- `Array` / `ReadonlyArray`：`length`、`push`、`pop`、`shift`、`unshift`、`splice`、`slice`、`map`、`filter`、`reduce`、`reduceRight`、`forEach`、`concat`、`reverse`、`sort`、`fill`、`copyWithin`、`at`、`find`、`findLast`、`findIndex`、`findLastIndex`、`some`、`every`、`includes`、`indexOf`、`lastIndexOf`、`flatMap`、`flat`、`join`、`keys`、`values`、`entries`、`toReversed`、`toSorted`、`toSpliced`、`with`、`toString`、`toLocaleString`、`Array.from`、`Array.isArray`
 - 元组与二进制列表：数值下标与 `length`。二进制列表为 `Int8Array`、`Uint8Array`、`Uint8ClampedArray`、`Int16Array`、`Uint16Array`、`Int32Array`、`Uint32Array`、`Float16Array`、`Float32Array`、`Float64Array`、`BigInt64Array`、`BigUint64Array`
 - `Map` / `ReadonlyMap` / `WeakMap` / `ReadonlyWeakMap`：`set`、`get`、`has`、`delete`、`clear`、`forEach`、`entries`、`keys`、`values`、`size`
 - `Set` / `ReadonlySet`：`add`、`has`、`delete`、`forEach`、`keys`、`values`、`entries`、`size`
@@ -32,7 +32,7 @@
 - `Object.assign`、`Object.is`
 - 函数的 `bind`、`call`、`apply`
 - `Math` 全部成员，`Number` 全部成员，`Infinity`、`NaN`
-- `String`：`length`、`slice`、`substring`、`includes`、`startsWith`、`endsWith`、`indexOf`、`lastIndexOf`、`charAt`、`charCodeAt`、`codePointAt`、`concat`、`trim`、`trimStart`、`trimEnd`、`toLowerCase`、`toUpperCase`、`padStart`、`padEnd`、`repeat`、`split`、`replace`、`replaceAll`、`localeCompare`、`at`、`String(...)`
+- `String`：`length`、`slice`、`substring`、`includes`、`startsWith`、`endsWith`、`indexOf`、`lastIndexOf`、`charAt`、`charCodeAt`、`codePointAt`、`concat`、`trim`、`trimStart`、`trimEnd`、`toLowerCase`、`toUpperCase`、`padStart`、`padEnd`、`repeat`、`split`、`replace`、`replaceAll`、`search`、`normalize`、`isWellFormed`、`toWellFormed`、`localeCompare`、`at`、`toString`、`valueOf`、`String(...)`
 - `JSON.stringify`
 - `Promise`：`resolve`、`reject`、`all`、`allSettled`、`race`、`then`、`catch`、`finally`
 - `TypeError`

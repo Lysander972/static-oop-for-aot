@@ -50,7 +50,9 @@ test('whitelist extends a whole library or a member list', () => {
   assert.equal(verify(wrap('JSON.parse("1");return 1'), {whitelist: {JSON: ['stringify']}}).length > 0, true)
   assert.equal(verify(wrap('return [1,2].slice().length'), {whitelist: {JSON: true}}).length, 0)
   assert.equal(verify(wrap('Object.fromEntries([["a",1]]);return 1'), {whitelist: {Object: true}}).length, 0)
-  assert.equal(verify(wrap('[1,2].flatMap((n:number):number[]=>[n]);return 1')).length, 0)
+  assert.equal(verify(wrap('const a:number[]=[1,2];a.reduce((sum:number,n:number):number=>sum+n,0);a.reduceRight((sum:number,n:number):number=>sum+n,0);a.toString();a.toLocaleString();return 1')).length, 0)
+  assert.equal(verify(wrap('const a:number[]=[1];a.toReversed();a.toSorted();a.toSpliced(0,1);a.with(0,2);return 1')).length, 0)
+  assert.equal(verify(wrap('const s:string="x";s.search("x");s.normalize();s.isWellFormed();s.toWellFormed();return 1')).length, 0)
 })
 
 test('closed world rejects unlisted syntax kinds', () => {
