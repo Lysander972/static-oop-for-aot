@@ -55,6 +55,11 @@ test('whitelist extends a whole library or a member list', () => {
   assert.equal(verify(wrap('const s:string="x";s.search("x");s.normalize();s.isWellFormed();s.toWellFormed();return 1')).length, 0)
 })
 
+test('closed world allows the TypeScript compiler API by default', () => {
+  const source = "import ts from 'typescript'\n" + wrap('return ts.SyntaxKind.Identifier')
+  assert.equal(verify(source).length, 0)
+})
+
 test('closed world rejects unlisted syntax kinds', () => {
   const namespaced = 'namespace Hidden {export class Item {private constructor(){}}}'
   assert.equal(verify(namespaced).length > 0, true)

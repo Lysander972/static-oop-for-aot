@@ -41,6 +41,7 @@
 
 **约定库允许：**
 
+- `typescript`：编译器 API 的全部导出和成员
 - `@bloodyowl/boxed`：`Option.fromUndefined`、`fromNullable`、`fromNull`、`fromPredicate`、`Some`、`None`、`isSome`、`isNone`、`match`、`tapSome`、`getOr`、`get`、`map`、`flatMap`、`filter`、`orElse`、`mapOr`、`equals`、`all`
 - `@lilysandros/checked-exceptions`：`CheckedException`、`throws`
 

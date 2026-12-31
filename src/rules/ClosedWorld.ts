@@ -257,7 +257,7 @@ export class ClosedWorld {
     name: string,
   ): boolean {
     const file: ts.SourceFile = declaration.getSourceFile()
-    if (ClosedWorld.standardLibrary(file, program))
+    if (program.isSourceFileDefaultLibrary(file))
       return !ClosedWorld.allowedDefault(declaration, name, whitelist)
     const pack: Option<string> = ClosedWorld.packageName(file.fileName)
     if (pack.isNone()) return false
@@ -265,13 +265,6 @@ export class ClosedWorld {
       pack.value,
       ClosedWorld.exportName(declaration, name),
       whitelist,
-    )
-  }
-
-  private static standardLibrary(file: ts.SourceFile, program: ts.Program): boolean {
-    return (
-      program.isSourceFileDefaultLibrary(file) ||
-      file.fileName.replaceAll('\\\\', '/').includes('/typescript/lib/')
     )
   }
 
@@ -369,6 +362,7 @@ export class ClosedWorld {
   }
 
   private static convention(pack: string, member: string): boolean {
+    if (pack === 'typescript') return true
     if (pack === '@bloodyowl/boxed') return ClosedWorld.optionMembers.has(member)
     if (pack === '@lilysandros/checked-exceptions')
       return member === 'CheckedException' || member === 'throws'

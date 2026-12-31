@@ -20,7 +20,6 @@ export default [
     externalInputTag: 'externalInput',
     rules: 'all',
     whitelist: {
-      typescript: true,
       eslint: true,
       'ts-api-utils': true,
       'typescript-eslint': true,
