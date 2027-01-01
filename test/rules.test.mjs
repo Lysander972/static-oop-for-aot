@@ -822,15 +822,39 @@ test('JSDoc throws rejects import types and unused imports stay used', () => {
   const unused = ts.getPreEmitDiagnostics(typed).filter(d => d.code === 6133 || d.code === 6196 || d.code === 6192)
   assert.equal(unused.some(d => ts.flattenDiagnosticMessageText(d.messageText, ' ').includes('CheckedException')), true)
   assert.equal(unused.filter(d => !CheckedExceptionRules.unused(d)).some(d => ts.flattenDiagnosticMessageText(d.messageText, ' ').includes('CheckedException')), false)
-  const result = linter.verify(source, staticOop({parserOptions:{programs:[typed]}, rules: {
-    '@typescript-eslint/no-unused-vars': true,
-  }}), fileName)
+  const result = linter.verify(source, staticOop({parserOptions:{programs:[typed]}}), fileName)
   assert.deepEqual(result.filter(d => d.ruleId === '@typescript-eslint/no-unused-vars' && d.message.includes('CheckedException')), [])
   assert.deepEqual(result.filter(d => d.ruleId === 'jsdoc/no-undefined-types'), [])
   const missing = linter.verify('/** @throws {Missing} */ class C { read() {} }', staticOop({typed:false}), 'sample.ts')
   assert.equal(missing.some(d => d.ruleId === 'jsdoc/no-undefined-types'), true)
   const untyped = linter.verify('/** @throws */ class C { read() {} }', staticOop({typed:false}), 'sample.ts')
   assert.equal(untyped.some(d => d.ruleId === 'jsdoc/require-throws-type'), true)
+})
+
+test('default TS and TSX checks count JSDoc references per imported name', () => {
+  const source = [
+    "import type { CheckedException, UncheckedException, Option } from 'static-oop-for-aot'",
+    'export interface Port {',
+    '  /** @throws {CheckedException} */',
+    '  read(): void',
+    '  /** @returns {Option<number>} */',
+    '  value(): void',
+    '  /** @returns {MissingType} */',
+    '  missing(): number',
+    '}',
+  ].join('\n')
+  const rule = '@typescript-eslint/no-unused-vars'
+  for (const file of [fileName, fileName + 'x']) {
+    const parserOptions = {programs: [compileChecked(source, file)]}
+    const result = linter.verify(source, staticOop({parserOptions}), file)
+    assert.deepEqual(result.map(d => [d.ruleId, d.line, d.severity]), [
+      [rule, 1, 2],
+      ['jsdoc/no-undefined-types', 7, 2],
+    ])
+    assert.equal(source.slice(result[0].column - 1, result[0].endColumn - 1), 'UncheckedException')
+    const disabled = staticOop({parserOptions, rules: {[rule]: false}})
+    assert.deepEqual(linter.verify(source, disabled, file).map(d => d.ruleId), ['jsdoc/no-undefined-types'])
+  }
 })
 
 test('concrete base methods restrict instance and static override exceptions', () => {

@@ -33,7 +33,6 @@ export default staticOop({
   syntax: { optionalMembers: false, definiteAssignmentAssertions: false },
   rules: {
     'static-oop/no-union': false,
-    '@typescript-eslint/no-unused-vars': true,
     'no-param-reassign': ['warn', { props: false }],
     eqeqeq: ['error', 'always', { null: 'ignore' }],
   },
@@ -71,6 +70,14 @@ export default staticOop({
 ```
 
 ## Static checks
+
+The recommended preset enables `@typescript-eslint/no-unused-vars` and
+`jsdoc/no-undefined-types` together. A type referenced only in JSDoc, such as
+`@throws {ReadFailure}`, counts as used. Other unused names in the same import
+are still reported. To use ESLint as the sole check for unused declarations,
+leave TypeScript's `noUnusedLocals` and `noUnusedParameters` disabled.
+To disable the ESLint check, set `'@typescript-eslint/no-unused-vars': false`
+in `rules`.
 
 `static-oop/no-type-assertion` rejects both forms of type assertion and definite
 assignment assertions on variables, fields and auto-accessors. Initialize each value

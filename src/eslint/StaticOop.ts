@@ -65,7 +65,7 @@ export class StaticOop {
     ['no-template-curly-in-string', 'error'],
     ['no-var', 'error'],
     ['no-param-reassign', ['error', { props: true }]],
-    ['@typescript-eslint/no-unused-vars', 'off'],
+    ['@typescript-eslint/no-unused-vars', 'error'],
     ['jsdoc/no-undefined-types', 'error'],
     ['jsdoc/require-throws-type', 'error'],
     ['no-unsafe-finally', 'error'],

@@ -1,6 +1,6 @@
 {
   "name": "static-oop-for-aot",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "description": "Static OOP TypeScript lint rules for AOT-friendly class layouts, explicit types and checked exceptions",
   "license": "MIT",
   "repository": {
