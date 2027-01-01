@@ -126,6 +126,12 @@ test('module re-exports are accepted and local export lists stay rejected', () =
   ].join('\n')
   assert.equal(verify(allowed).length, 0)
   assert.equal(diagnose(allowed, 'static-oop/named-exports').length, 0)
+  const star = [
+    "export * from 'static-oop-for-aot'",
+    'export class Sample {private constructor(){}}',
+  ].join('\n')
+  assert.equal(verify(star).length, 0)
+  assert.equal(diagnose(star, 'static-oop/declarations').length, 0)
   const boxed = "export {Option} from '@bloodyowl/boxed'\nexport class Sample {private constructor(){}}"
   assert.equal(verify(boxed).length > 0, true)
   const local = 'class Sample {private constructor(){}}\nexport {Sample}'

@@ -225,7 +225,7 @@ export class StaticOop {
     if (Option.fromUndefined(checks.topLevel).getOr(true)) {
       restrictedSyntax.push({
         selector:
-          'Program > :not(ImportDeclaration):not(ClassDeclaration):not(TSInterfaceDeclaration):not(TSEnumDeclaration):not(TSTypeAliasDeclaration):not(ExportNamedDeclaration)' +
+          'Program > :not(ImportDeclaration):not(ClassDeclaration):not(TSInterfaceDeclaration):not(TSEnumDeclaration):not(TSTypeAliasDeclaration):not(ExportNamedDeclaration):not(ExportAllDeclaration)' +
           (allowDefaultFunction
             ? ':not(ExportDefaultDeclaration)'
             : ':not(ExportDefaultDeclaration:not([declaration.type="FunctionDeclaration"]))') +

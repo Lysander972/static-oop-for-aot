@@ -14,7 +14,7 @@
 
 未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、`declare`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。`import type` 与 `import { type X }` 属于导入，允许。
 
-- 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出和 `export { } from` 再导出。`export default` 可导出允许的声明或表达式。默认导出函数声明需要启用 `allowDefaultFunction`。
+- 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出、`export { } from` 再导出和 `export * from` 再导出。`export default` 可导出允许的声明或表达式。默认导出函数声明需要启用 `allowDefaultFunction`。
 - 声明只允许：类方法、构造器、访问器、私有可变字段、公开只读字段、方法内局部变量、局部箭头和函数表达式。受检异常用官方 JSDoc `@throws {异常类}` 声明。非受检异常可以抛出，也可以用同一标签作可选说明。
 - 语句只允许：块、`if`、`switch`、`for`、`for...of`、`while`、`do`、`return`、`throw`、`try/catch`、`break`、`continue`、表达式语句、局部声明。
 - 表达式只允许：字面量、标识符、`this`、`super`、具名成员、列表数值下标、调用、`new`、`===`/`!==`、算术与比较、位运算、`&&`/`||`、对应复合赋值、三元、对象与数组字面量、展开、解构、`instanceof`、受约束的 `typeof`、`satisfies`。`!`、`&&`、`||`、`&&=`、`||=`、`if`/`while`/`do`/`for` 条件与三元条件必须是布尔值。
@@ -63,7 +63,7 @@
 | --- | --- | --- |
 | `closed-world` | 语法种类与库符号均在封闭白名单内，含使用者扩展的库名或库内清单 | 未列入的语法种类、未列入的默认库或约定库符号、解析失败的库引用 |
 | `declarations` | 顶层导入、具名类、接口、枚举。类方法、局部箭头与函数表达式。显式访问级别、私有可变字段、公开只读字段、只读集合形参 | 顶层变量（含导出的变量）、顶层行为语句、独立函数声明、类型谓词、可选形参与接口可选成员、显式 `undefined` 类型、公开可变字段、可变数组或 Map、Set 形参 |
-| `named-exports` | 直接导出类、接口、枚举，以及 `export { } from` 再导出 | 导出变量或本地命名导出列表 |
+| `named-exports` | 直接导出类、接口、枚举，以及 `export { } from` 与 `export * from` 再导出 | 导出变量或本地命名导出列表 |
 | `nominal-class` | 类声明含写出的 `private` 实例字段或私有构造器 | 仅有静态字段、方法或公开实例字段的类；构造器参数属性，须改写成成员。隐式构造器按所属类识别，不要求签名带声明节点 |
 | `no-inline-object` | 具名接口作声明类型，表达式使用对象字面量 | 在形参、字段、局部变量等声明中内联对象类型 |
 | `typed-dictionary` | `ReadonlyMap<string, Item>` 等明确的键值类型 | `Record`、索引签名，以及字典的键或值为 `any`、`unknown`、`object`，或直接套入另一字典类型 |
