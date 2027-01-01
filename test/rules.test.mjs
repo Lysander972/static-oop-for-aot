@@ -292,6 +292,45 @@ test('decorators are rejected, including former throws forms', () => {
   assert.deepEqual(select('no-reflection',nested).map(d=>d.line),[1])
 })
 
+test('checked exceptions use every resolved package instance in one program', () => {
+  const other = resolve(cwd, 'test/writer.ts')
+  const definitions = resolve(cwd, 'test/local.d.ts')
+  const sources = new Map([
+    [fileName, "import { CheckedException } from 'static-oop-for-aot'"],
+    [definitions, 'export declare class CheckedException extends Error {}\nexport declare class UncheckedException extends Error {}'],
+    [other, [
+      "import { CheckedException as Base, UncheckedException } from 'static-oop-for-aot'",
+      'class Failure extends Base {}',
+      'class Panic extends UncheckedException {}',
+      'class CheckedException extends Error {}',
+      'class Service {',
+      '/** @throws {Failure} */',
+      'read() { throw new Failure() }',
+      '/** @throws {Panic} */',
+      'panic() { throw new Panic() }',
+      '/** @throws {CheckedException} */',
+      'invalid() {}',
+      'missing() { this.read() }',
+      '}',
+    ].join('\n')],
+  ])
+  const options = {...program.getCompilerOptions(), module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler}
+  const host = ts.createCompilerHost(options)
+  const load = host.getSourceFile
+  host.getSourceFile = (path, ...args) => sources.has(resolve(path))
+    ? ts.createSourceFile(path, sources.get(resolve(path)), ts.ScriptTarget.Latest, true)
+    : load(path, ...args)
+  host.resolveModuleNames = (names, from) => names.map(name =>
+    resolve(from) === other ? { resolvedFileName: definitions, extension: ts.Extension.Dts }
+      : ts.resolveModuleName(name, from, options, host).resolvedModule)
+  const typed = ts.createProgram([fileName, other], options, host)
+  const result = new CheckedExceptionRules(typed).check(typed.getSourceFile(other))
+  assert.deepEqual(result.entries.map(item => item.message), [
+    '@throws 的异常类必须继承 CheckedException 或 UncheckedException。',
+    '缺少覆盖 Failure 的 @throws 声明。',
+  ])
+})
+
 function compileChecked(source, file = fileName) {
   const settings = {...program.getCompilerOptions(), jsx: ts.JsxEmit.Preserve}
   const host = ts.createCompilerHost(settings)

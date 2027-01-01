@@ -13,8 +13,8 @@ interface ExceptionType {
 }
 
 interface ExceptionRoots {
-  readonly checked: Option<ts.Type>
-  readonly unchecked: Option<ts.Type>
+  readonly checked: readonly ts.Type[]
+  readonly unchecked: readonly ts.Type[]
 }
 
 interface OptionTap {
@@ -65,8 +65,8 @@ export class CheckedExceptionRules {
 
   public constructor(program: ts.Program) {
     this.roots = {
-      checked: TypeInformation.exceptionType(program),
-      unchecked: TypeInformation.uncheckedExceptionType(program),
+      checked: TypeInformation.exceptionTypes(program),
+      unchecked: TypeInformation.uncheckedExceptionTypes(program),
     }
     this.checker = program.getTypeChecker()
     this.targets = new CallTargets(program)
@@ -88,7 +88,7 @@ export class CheckedExceptionRules {
       roots: this.roots,
     }
     this.results.set(source, findings)
-    if (this.roots.checked.isNone() && this.roots.unchecked.isNone()) return findings
+    if (this.roots.checked.length === 0 && this.roots.unchecked.length === 0) return findings
     const roots: ExceptionRoots = this.roots
     const visit = (node: ts.Node): void => {
       if (ts.isFunctionLike(node)) {
@@ -1383,7 +1383,7 @@ export class CheckedExceptionRules {
   }
 
   private static isChecked(type: ts.Type, checker: ts.TypeChecker, roots: ExceptionRoots): boolean {
-    return roots.checked.mapOr(false, (root: ts.Type): boolean =>
+    return roots.checked.some((root: ts.Type): boolean =>
       CheckedExceptionRules.inherits(type, root, checker),
     )
   }
@@ -1393,7 +1393,7 @@ export class CheckedExceptionRules {
     checker: ts.TypeChecker,
     roots: ExceptionRoots,
   ): boolean {
-    return roots.unchecked.mapOr(false, (root: ts.Type): boolean =>
+    return roots.unchecked.some((root: ts.Type): boolean =>
       CheckedExceptionRules.inherits(type, root, checker),
     )
   }

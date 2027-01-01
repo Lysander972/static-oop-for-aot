@@ -24,16 +24,18 @@ export class TypeInformation {
     )
   }
 
-  public static exceptionType(program: ts.Program): Option<ts.Type> {
-    return TypeInformation.packageExport(program, 'CheckedException')
+  public static exceptionTypes(program: ts.Program): readonly ts.Type[] {
+    return TypeInformation.packageExports(program, 'CheckedException')
   }
 
-  public static uncheckedExceptionType(program: ts.Program): Option<ts.Type> {
-    return TypeInformation.packageExport(program, 'UncheckedException')
+  public static uncheckedExceptionTypes(program: ts.Program): readonly ts.Type[] {
+    return TypeInformation.packageExports(program, 'UncheckedException')
   }
 
-  private static packageExport(program: ts.Program, name: string): Option<ts.Type> {
+  private static packageExports(program: ts.Program, name: string): readonly ts.Type[] {
     const checker: ts.TypeChecker = program.getTypeChecker()
+    const modules: Set<ts.Symbol> = new Set()
+    const roots: ts.Type[] = []
     for (const file of program.getSourceFiles()) {
       if (!file.text.includes(TypeInformation.definitions)) continue
       for (const statement of file.statements) {
@@ -48,16 +50,17 @@ export class TypeInformation {
         const module: Option<ts.Symbol> = Option.fromUndefined(
           checker.getSymbolAtLocation(source.value),
         )
-        if (module.isNone()) continue
+        if (module.isNone() || modules.has(module.value)) continue
+        modules.add(module.value)
         const root: Option<ts.Symbol> = Option.fromUndefined(
           checker
             .getExportsOfModule(module.value)
             .find((item: ts.Symbol): boolean => item.name === name),
         )
-        if (root.isSome()) return Option.Some(checker.getDeclaredTypeOfSymbol(root.value))
+        if (root.isSome()) roots.push(checker.getDeclaredTypeOfSymbol(root.value))
       }
     }
-    return Option.None()
+    return roots
   }
 
   public static isolatedChecker(file: ts.SourceFile): ts.TypeChecker {
