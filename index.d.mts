@@ -6,7 +6,7 @@ export { DispatchPlan } from './dist/analysis/DispatchPlan.js'
 export { CheckedExceptionRules } from './dist/rules/CheckedExceptionRules.js'
 export { CheckedException } from './dist/runtime/CheckedException.js'
 export { UncheckedException } from './dist/runtime/UncheckedException.js'
-export { Dict, Option, Result } from './dist/runtime/Boxed.js'
+export * from './dist/runtime/Boxed.js'
 export declare const pluginNamespace: 'static-oop'
 export type RuleId =
   | `static-oop/${keyof PluginRules}`
