@@ -37,6 +37,7 @@ export class ClosedWorld {
     program: Option<ts.Program>,
     whitelist: ReadonlyMap<string, LibraryAllow>,
     report: (position: number, message: string) => void,
+    syntaxWhitelist: ReadonlySet<ts.SyntaxKind> = new Set(),
   ): void {
     const checker: Option<ts.TypeChecker> = program.map(
       (value: ts.Program): ts.TypeChecker => value.getTypeChecker(),
@@ -48,20 +49,22 @@ export class ClosedWorld {
       report(position, ClosedWorld.message)
     }
     const visit = (node: ts.Node): void => {
-      if (ClosedWorld.rejected(node)) emit(node.getStart(source))
+      if (ClosedWorld.rejected(node, syntaxWhitelist)) emit(node.getStart(source))
       else if (
         checker.isSome() &&
         program.isSome() &&
         ClosedWorld.forbiddenLibrary(node, program.value, checker.value, whitelist)
       )
         emit(node.getStart(source))
-      for (const doc of ts.getJSDocCommentsAndTags(node)) ClosedWorld.rejectJsDocImports(doc, emit)
+      for (const doc of ts.getJSDocCommentsAndTags(node))
+        ClosedWorld.rejectJsDocImports(doc, emit, syntaxWhitelist)
       ts.forEachChild(node, visit)
     }
     visit(source)
   }
 
-  private static rejected(node: ts.Node): boolean {
+  private static rejected(node: ts.Node, syntaxWhitelist: ReadonlySet<ts.SyntaxKind>): boolean {
+    if (syntaxWhitelist.has(node.kind)) return false
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode)
       return false
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
@@ -82,18 +85,39 @@ export class ClosedWorld {
     if (node.kind < ts.SyntaxKind.FirstNode) return ClosedWorld.rejectedToken(node.kind)
     if (!ClosedWorld.kinds.has(node.kind) || ClosedWorld.optionalChain(node)) return true
     if (ClosedWorld.optionalMember(node) || ClosedWorld.definite(node)) return true
-    if (ts.isBinaryExpression(node) && !ClosedWorld.operators.has(node.operatorToken.kind))
+    if (
+      ts.isBinaryExpression(node) &&
+      !ClosedWorld.operators.has(node.operatorToken.kind) &&
+      !syntaxWhitelist.has(node.operatorToken.kind)
+    )
       return true
-    if (ts.isPrefixUnaryExpression(node) && !ClosedWorld.prefixes.has(node.operator)) return true
-    if (ts.isTypeOperatorNode(node) && node.operator !== ts.SyntaxKind.ReadonlyKeyword) return true
+    if (
+      ts.isPrefixUnaryExpression(node) &&
+      !ClosedWorld.prefixes.has(node.operator) &&
+      !syntaxWhitelist.has(node.operator)
+    )
+      return true
+    if (
+      ts.isTypeOperatorNode(node) &&
+      node.operator !== ts.SyntaxKind.ReadonlyKeyword &&
+      !syntaxWhitelist.has(node.operator)
+    )
+      return true
     return false
   }
 
-  private static rejectJsDocImports(node: ts.Node, emit: (position: number) => void): void {
-    if (ts.isImportTypeNode(node) || node.kind === ts.SyntaxKind.JSDocImportTag)
+  private static rejectJsDocImports(
+    node: ts.Node,
+    emit: (position: number) => void,
+    syntaxWhitelist: ReadonlySet<ts.SyntaxKind>,
+  ): void {
+    if (
+      (ts.isImportTypeNode(node) || node.kind === ts.SyntaxKind.JSDocImportTag) &&
+      !syntaxWhitelist.has(node.kind)
+    )
       emit(node.getStart())
     ts.forEachChild(node, (child: ts.Node): void => {
-      ClosedWorld.rejectJsDocImports(child, emit)
+      ClosedWorld.rejectJsDocImports(child, emit, syntaxWhitelist)
     })
   }
 
@@ -841,6 +865,7 @@ export class ClosedWorld {
     ts.SyntaxKind.FromKeyword,
     ts.SyntaxKind.TypeKeyword,
     ts.SyntaxKind.ExportKeyword,
+    ts.SyntaxKind.DeclareKeyword,
     ts.SyntaxKind.ExportDeclaration,
     ts.SyntaxKind.NamedExports,
     ts.SyntaxKind.ExportSpecifier,

@@ -41,6 +41,7 @@ export interface PluginOptions {
   readonly externalInputTag: string
   readonly modulePathTag: string
   readonly whitelist: ReadonlyMap<string, LibraryAllow>
+  readonly syntaxWhitelist: readonly ts.SyntaxKind[]
 }
 
 interface Report {
@@ -173,6 +174,9 @@ export class StaticOopPlugin {
     return tag.length > 0 ? JsDocExempt.ranges(file, tag) : []
   }
   public static create(options: Partial<PluginOptions>, metadata: PluginMetadata): Plugin {
+    const syntaxWhitelist: ReadonlySet<ts.SyntaxKind> = new Set(
+      Option.fromUndefined(options.syntaxWhitelist).getOr([]),
+    )
     const syntax: SyntaxBundle = StaticOop.syntax(
       Option.fromUndefined(options.topLevelExceptions).getOr(''),
       Option.fromUndefined(options.exportExceptions).getOr(''),
@@ -388,6 +392,7 @@ export class StaticOopPlugin {
               program,
               Option.fromUndefined(options.whitelist).getOr(new Map()),
               report,
+              syntaxWhitelist,
             )
           },
         ),

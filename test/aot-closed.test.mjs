@@ -27,7 +27,7 @@ function diagnose(source, rule, options = {}) {
     source,
     staticOop({rules: 'all', parserOptions: {programs: [program]}, ...options}),
     file,
-  ).filter(item => item.ruleId === rule)
+  ).filter(item => rule === undefined || item.ruleId === rule)
 }
 
 function verify(source, options = {}) {
@@ -65,6 +65,94 @@ test('closed world accepts default exports with allowed syntax', () => {
   assert.equal(verify('export default 1').length, 0)
   assert.equal(verify('export default function sample():number{return 1}').length, 0)
   assert.equal(verify('export default 1 as number').length > 0, true)
+})
+
+test('closed world allows declare modifiers by default', () => {
+  for (const source of [
+    'export declare class Sample {private constructor(); public readonly value:number; public static read():number}',
+    'export declare abstract class Sample {private readonly value:number; public abstract read():number}',
+    'export declare enum State {Ready, Done}',
+    'declare const value:number;\n' + wrap('return value'),
+    'export class Sample {private constructor(){} public declare readonly value:number; public static read(input:Sample):number{return input.value}}',
+  ]) assert.deepEqual(verify(source), [])
+})
+
+test('declare classes pass the complete preset', () => {
+  const source = 'export declare class Sample {private constructor(); public readonly value:number; public static read():number}'
+  assert.deepEqual(diagnose(source, undefined), [])
+})
+
+test('syntaxWhitelist extends syntax kinds while preserving the built-in set', () => {
+  const source = 'type Value = number | string\n' + wrap('return Math.max(1,2)')
+  const syntaxWhitelist = [ts.SyntaxKind.TypeAliasDeclaration, ts.SyntaxKind.UnionType]
+  assert.deepEqual(verify(source).map(item => [item.line, item.column]), [[1,1], [1,14]])
+  assert.deepEqual(verify(source, {syntaxWhitelist}), [])
+  assert.deepEqual(verify(source, {syntaxWhitelist: [ts.SyntaxKind.TypeAliasDeclaration]}).map(item => [item.line, item.column]), [[1,14]])
+  assert.deepEqual(verify(source, {syntaxWhitelist: []}), verify(source))
+  assert.deepEqual(verify(source).map(item => [item.line, item.column]), [[1,1], [1,14]])
+  assert.equal(diagnose(source, 'static-oop/no-type-alias', {syntaxWhitelist}).length, 1)
+})
+
+test('syntaxWhitelist composes with semantic rule switches in the complete preset', () => {
+  const source = 'export type Value = number | string\n' + wrap('return Math.max(1,2)')
+  assert.deepEqual(diagnose(source, undefined, {
+    syntaxWhitelist: [ts.SyntaxKind.TypeAliasDeclaration, ts.SyntaxKind.UnionType],
+    rules: {'static-oop/no-type-alias': false, 'static-oop/no-union': false},
+  }), [])
+})
+
+test('public configuration types accept syntaxWhitelist', () => {
+  const source = [
+    "import ts from 'typescript'",
+    "import {staticOop} from 'static-oop-for-aot'",
+    'export class Configuration {private constructor(){} public static create():void{',
+    'staticOop({syntaxWhitelist:[ts.SyntaxKind.TypeAliasDeclaration,ts.SyntaxKind.UnionType]})',
+    '}}',
+  ].join('\n')
+  assert.deepEqual(diagnose(source, undefined, {whitelist: {'static-oop-for-aot': true}}), [])
+})
+
+test('syntaxWhitelist checks children and library symbols independently', () => {
+  const syntaxWhitelist = [ts.SyntaxKind.ModuleDeclaration, ts.SyntaxKind.ModuleBlock]
+  const source = 'namespace Hidden {export class Item {private constructor(){}}}'
+  assert.deepEqual(verify(source, {syntaxWhitelist}), [])
+  const nested = 'namespace Hidden {export type Value = number | string}'
+  assert.deepEqual(verify(nested, {syntaxWhitelist}).map(item => [item.line, item.column]), [[1,19], [1,39]])
+  const library = 'namespace Hidden {export class Item {private constructor(){} public static read():number{return Object.keys({a:1}).length}}}'
+  assert.equal(verify(library, {syntaxWhitelist}).length > 0, true)
+  assert.deepEqual(verify(library, {syntaxWhitelist, whitelist: {Object: ['keys']}}), [])
+})
+
+test('syntaxWhitelist supports restricted operators and contextual node forms', () => {
+  const coalesce = wrap('const xs:number[]=[];return xs[0] ?? 0')
+  assert.deepEqual(verify(coalesce, {syntaxWhitelist: [ts.SyntaxKind.QuestionQuestionToken]}), [])
+  const keyed = 'class Item {private readonly value:number=1}\n' +
+    'export class Sample {private constructor(){} public static read<T extends Item,K extends keyof T>(item:T,key:K):T[K]{return item[key]}}'
+  assert.equal(verify(keyed).length > 0, true)
+  assert.deepEqual(verify(keyed, {syntaxWhitelist: [ts.SyntaxKind.KeyOfKeyword]}), [])
+  const voidResult = 'export class Sample {private constructor(){} public static run():void{return void 1}}'
+  assert.deepEqual(verify(voidResult, {syntaxWhitelist: [ts.SyntaxKind.VoidExpression]}), [])
+  const standalone = 'function read():number{return 1}'
+  assert.deepEqual(verify(standalone, {syntaxWhitelist: [ts.SyntaxKind.FunctionDeclaration]}), [])
+})
+
+test('syntaxWhitelist applies to JSDoc import nodes', () => {
+  for (const [comment, kind] of [
+    ["/** @type {import('static-oop-for-aot').Option<number>} */", ts.SyntaxKind.ImportType],
+    ["/** @import {Option} from 'static-oop-for-aot' */", ts.SyntaxKind.JSDocImportTag],
+  ]) {
+    const source = comment + '\n' + wrap('return 1')
+    assert.equal(verify(source).length, 1)
+    assert.deepEqual(verify(source, {syntaxWhitelist: [kind]}), [])
+  }
+})
+
+test('syntaxWhitelist also applies without a TypeScript program', () => {
+  const source = 'type Value = number | string'
+  const lint = options => new Linter().verify(source, staticOop({typed: false, ...options}), 'sample.ts')
+    .filter(item => item.ruleId === 'static-oop/closed-world' || item.fatal)
+  assert.equal(lint({}).length, 2)
+  assert.deepEqual(lint({syntaxWhitelist: [ts.SyntaxKind.TypeAliasDeclaration, ts.SyntaxKind.UnionType]}), [])
 })
 
 test('closed world rejects unlisted syntax kinds', () => {

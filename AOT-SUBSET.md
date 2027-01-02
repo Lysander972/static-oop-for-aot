@@ -12,7 +12,7 @@
 
 ### 语法集合
 
-未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、`declare`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。`import type` 与 `import { type X }` 属于导入，允许。
+默认未列出的语法种类一律拒绝。包括 `arguments`、`namespace`、模块增强、`with`、`eval`、动态 `import()`、`keyof`、交叉类型、条件类型、`infer`、映射类型、模板字面量类型、类型别名、联合类型、`as`、类型谓词、可选形参与可选成员、注解中的 `undefined`。`declare` 修饰符、`import type` 与 `import { type X }` 默认允许。使用者可通过 `syntaxWhitelist` 扩展语法集合。
 
 - 顶层只允许：`import`、具名 `class`、`interface`、`enum`，以及它们的直接具名导出、`export { } from` 再导出和 `export * from` 再导出。`export default` 可导出允许的声明或表达式。默认导出函数声明需要启用 `allowDefaultFunction`。
 - 声明只允许：类方法、构造器、访问器、私有可变字段、公开只读字段、方法内局部变量、局部箭头和函数表达式。受检异常用官方 JSDoc `@throws {异常类}` 声明。非受检异常可以抛出，也可以用同一标签作可选说明。
@@ -50,18 +50,20 @@
 
 ### 使用者扩展
 
-使用者可在 `staticOop` 中扩展库白名单，不能靠扩展放开未列入的语法种类。
+使用者可在 `staticOop` 中分别扩展库白名单和语法白名单。
 
-- 指定库名：该库解析到的导出全部进入白名单。
-- 指定库名及其清单：仅清单中的导出或成员进入白名单。
+- `whitelist` 指定库名且值为 `true` 时，该库解析到的导出全部进入白名单。
+- `whitelist` 指定库名及成员清单时，仅清单中的导出或成员进入白名单。
+- `syntaxWhitelist` 接受 TypeScript `SyntaxKind` 列表。例如 `[ts.SyntaxKind.TypeAliasDeclaration, ts.SyntaxKind.UnionType]` 允许类型别名和联合类型节点。每个子节点仍独立检查，库符号也继续检查。
+- 指定节点种类可放开该节点的上下文限制，例如 `ts.SyntaxKind.FunctionDeclaration` 允许函数声明。指定运算符种类可放开对应运算，例如 `ts.SyntaxKind.QuestionQuestionToken` 或 `ts.SyntaxKind.KeyOfKeyword`。
 
-扩展项与内置集合取并集。未写入扩展的库仍按封闭集合拒绝。
+扩展项与内置集合取并集。未写入扩展的语法和库仍按封闭集合拒绝。`syntaxWhitelist` 配置 `closed-world` 的接受范围，其他语义规则继续生效，按需通过 `syntax` 和 `rules` 配置。
 
 ## 声明和类型
 
 | 规则 | 接受 | 拒绝 |
 | --- | --- | --- |
-| `closed-world` | 语法种类与库符号均在封闭白名单内，含使用者扩展的库名或库内清单 | 未列入的语法种类、未列入的默认库或约定库符号、解析失败的库引用 |
+| `closed-world` | 语法种类与库符号均在封闭白名单内，含 `syntaxWhitelist` 扩展的语法及 `whitelist` 扩展的库名或库内清单 | 未列入的语法种类、未列入的默认库或约定库符号、解析失败的库引用 |
 | `declarations` | 顶层导入、具名类、接口、枚举。类方法、局部箭头与函数表达式。显式访问级别、私有可变字段、公开只读字段、只读集合形参 | 顶层变量（含导出的变量）、顶层行为语句、独立函数声明、类型谓词、可选形参与接口可选成员、显式 `undefined` 类型、公开可变字段、可变数组或 Map、Set 形参 |
 | `named-exports` | 直接导出类、接口、枚举，以及 `export { } from` 与 `export * from` 再导出 | 导出变量或本地命名导出列表 |
 | `nominal-class` | 类声明含写出的 `private` 实例字段或私有构造器 | 仅有静态字段、方法或公开实例字段的类；构造器参数属性，须改写成成员。隐式构造器按所属类识别，不要求签名带声明节点 |

@@ -57,14 +57,23 @@ export default staticOop({
 - `baseline` maps project-relative paths to previous source text for `no-union`,
   `no-reflection`, `no-internal-unknown` and `catch-dispatch`. Set `strict: true`
   to check the full source for all four rules.
-- `whitelist` 扩展库白名单。值为 `true` 时该库导出全部进入白名单；值为成员名列表时仅清单中的导出或成员进入白名单。扩展项与内置集合取并集。语法种类保持封闭。
+- `whitelist` 扩展库白名单。值为 `true` 时该库导出全部进入白名单；值为成员名列表时仅清单中的导出或成员进入白名单。扩展项与内置集合取并集。
+- `syntaxWhitelist` 扩展 `static-oop/closed-world` 的语法白名单，值为 TypeScript `SyntaxKind` 列表，与内置语法集合取并集。每个子节点仍独立检查。可添加节点种类或运算符种类，节点种类也可放开该节点的上下文限制。其他规则通过 `syntax` 和 `rules` 分别配置。`declare` 修饰符默认允许。
 
 ```js
+import ts from 'typescript'
+import { staticOop } from 'static-oop-for-aot'
+
 export default staticOop({
+  syntaxWhitelist: [ts.SyntaxKind.TypeAliasDeclaration, ts.SyntaxKind.UnionType],
   whitelist: {
     'my-lib': true,
     'other-lib': ['read', 'write'],
     Math: ['max', 'min'],
+  },
+  rules: {
+    'static-oop/no-type-alias': false,
+    'static-oop/no-union': false,
   },
 })
 ```
