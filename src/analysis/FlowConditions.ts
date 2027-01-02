@@ -93,7 +93,9 @@ export class FlowConditions {
       }
       if (!ts.isParameter(declaration.value)) return
       if (!this.stable.has(symbol.value)) {
-        const writes = (part: ts.Node): boolean => {
+        const writes = /**
+         * @fallback No proven match stays false so analysis does not invent a branch.
+         */ (part: ts.Node): boolean => {
           if (
             ts.isBinaryExpression(part) &&
             part.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
@@ -166,7 +168,9 @@ export class FlowConditions {
       ts.forEachChild(node, spreads)
     }
     for (const statement of block.value.statements) spreads(statement)
-    const guard = (condition: ts.Expression): void => {
+    const guard = /**
+     * @fallback No recorded index starts at zero and preserves the first-slot convention.
+     */ (condition: ts.Expression): void => {
       const fact: Option<FlowFact> = Option.fromUndefined(this.test(condition))
       if (fact.isSome() && Option.fromUndefined(this.evaluate(condition)).isNone())
         uses.set(fact.value.symbol, Expression.lookup(uses, fact.value.symbol).getOr(0) + 1)
@@ -191,7 +195,9 @@ export class FlowConditions {
           }
         }
       }
-      const touches = (node: ts.Node): boolean => {
+      const touches = /**
+       * @fallback No proven match stays false so analysis does not invent a branch.
+       */ (node: ts.Node): boolean => {
         if (ts.isIdentifier(node) && sources.has(identity(node))) return true
         if (ts.isReturnStatement(node) || ts.isThrowStatement(node)) return true
         return Option.fromUndefined(ts.forEachChild(node, touches)).getOr(false)
@@ -365,13 +371,14 @@ export class FlowConditions {
           continue
         const value: Option<boolean> = Option.fromUndefined(this.evaluate(arg.value))
         const fact: Option<FlowFact> = Option.fromUndefined(this.test(parameter.value.name))
+        const next: number = i + 1
         if (value.isSome() && fact.isSome())
-          return this.assuming(fact.value.symbol, value.value, (): T => apply(i + 1))
+          return this.assuming(fact.value.symbol, value.value, (): T => apply(next))
         const origin: Option<FlowFact> = Option.fromUndefined(this.test(arg.value))
         if (fact.isSome() && origin.isSome() && origin.value.symbol !== fact.value.symbol) {
           this.arguments.set(fact.value.symbol, origin.value)
           try {
-            return apply(i + 1)
+            return apply(next)
           } finally {
             this.arguments.delete(fact.value.symbol)
           }

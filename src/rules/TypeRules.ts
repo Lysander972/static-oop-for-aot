@@ -20,7 +20,8 @@ export class TypeRules {
     if (ts.isTypeLiteralNode(node)) {
       let type: ts.Node = node
       while (ts.isTypeNode(type.parent)) type = type.parent
-      const owner: ts.Node = type.parent
+      const annotation: ts.Node = type
+      const owner: ts.Node = annotation.parent
       const declarationHasType: boolean =
         (ts.isVariableDeclaration(owner) ||
           ts.isPropertyDeclaration(owner) ||
@@ -31,7 +32,7 @@ export class TypeRules {
           ts.isFunctionLike(owner)) &&
         Option.fromUndefined(owner.type).mapOr(
           false,
-          (annotation: ts.TypeNode): boolean => annotation === type,
+          (declared: ts.TypeNode): boolean => declared === annotation,
         )
       if (declarationHasType) {
         report('对象结构必须具名 interface 声明，禁止内联抄写成员。')

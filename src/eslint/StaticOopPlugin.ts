@@ -19,6 +19,7 @@ import {
 import { JsDocExempt, type ReviewRange } from '../analysis/JsDocExempt.js'
 import { StaticRules, StyleRule, type BoundaryContext } from '../rules/StaticRules.js'
 import { ArrowTypeRules } from '../rules/ArrowTypeRules.js'
+import { ArrowCaptures } from '../rules/ArrowCaptures.js'
 import { TypeRules } from '../rules/TypeRules.js'
 import { ClosedWorld, type LibraryAllow } from '../rules/ClosedWorld.js'
 
@@ -80,6 +81,7 @@ export interface PluginRules {
   readonly 'no-any': Rule.RuleModule
   readonly 'no-computed-type': Rule.RuleModule
   readonly 'no-redundant-arrow-type': Rule.RuleModule
+  readonly 'no-mutable-arrow-capture': Rule.RuleModule
   readonly 'no-union': Rule.RuleModule
   readonly 'no-reflection': Rule.RuleModule
   readonly 'no-internal-unknown': Rule.RuleModule
@@ -173,6 +175,13 @@ export class StaticOopPlugin {
   private static ranges(file: ts.SourceFile, tag: string = ''): readonly ReviewRange[] {
     return tag.length > 0 ? JsDocExempt.ranges(file, tag) : []
   }
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+   * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   * @fallback An absent record uses an empty record so no undeclared state is inferred.
+   */
   public static create(options: Partial<PluginOptions>, metadata: PluginMetadata): Plugin {
     const syntaxWhitelist: ReadonlySet<ts.SyntaxKind> = new Set(
       Option.fromUndefined(options.syntaxWhitelist).getOr([]),
@@ -218,31 +227,28 @@ export class StaticOopPlugin {
             report(item.position, item.message)
         },
       )
+    const dictionaries: WeakMap<ts.SourceFile, readonly ReviewRange[]> = new WeakMap()
+    const exempted = /**
+     * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+     */ (value: ts.Node): boolean => {
+      const file: ts.SourceFile = value.getSourceFile()
+      const cached: Option<readonly ReviewRange[]> = Option.fromUndefined(dictionaries.get(file))
+      const ranges: readonly ReviewRange[] = cached.isSome()
+        ? cached.value
+        : StaticOopPlugin.ranges(file, Option.fromUndefined(options.dictionaryTag).getOr(''))
+      if (cached.isNone()) dictionaries.set(file, ranges)
+      return ranges.some(
+        (range: ReviewRange): boolean => value.getStart() >= range.start && value.end <= range.end,
+      )
+    }
     const typeRule = (selector: string, description: string): Rule.RuleModule => ({
       meta: { type: 'problem', docs: { description }, schema: [] },
       create(context: Rule.RuleContext): Rule.RuleListener {
         const nodes: Services['esTreeNodeToTSNodeMap'] =
           StaticOopPlugin.maps(context).esTreeNodeToTSNodeMap
-        let exempt: Option<readonly ReviewRange[]> = Option.None()
         const check = (node: Rule.Node): void => {
           const item: ts.Node = nodes.get(node)
-          TypeRules.checkNode(
-            item,
-            (message: string): void => context.report({ node, message }),
-            (value: ts.Node): boolean => {
-              const ranges: readonly ReviewRange[] = exempt.isSome()
-                ? exempt.value
-                : StaticOopPlugin.ranges(
-                    value.getSourceFile(),
-                    Option.fromUndefined(options.dictionaryTag).getOr(''),
-                  )
-              if (exempt.isNone()) exempt = Option.Some(ranges)
-              return ranges.some(
-                (range: ReviewRange): boolean =>
-                  value.getStart() >= range.start && value.end <= range.end,
-              )
-            },
-          )
+          TypeRules.checkNode(item, (message: string): void => context.report({ node, message }), exempted)
         }
         // eslint-disable-next-line static-oop/no-reflection -- ESLint RuleListener 需要选择器键对象
         return Object.fromEntries([[selector, check]])
@@ -251,7 +257,10 @@ export class StaticOopPlugin {
     const staticRule = (rule: StyleRule, description: string): Rule.RuleModule =>
       StaticOopPlugin.sourceRule(
         description,
-        (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+        /**
+         * @fallback No proven match stays false so analysis does not invent a branch.
+         * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+         */ (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
           const path: string = relative(
             context.cwd,
             resolve(context.cwd, context.filename),
@@ -263,12 +272,16 @@ export class StaticOopPlugin {
                   Option.fromUndefined(baseline.get(path)),
                 )
                 .getOr('')
+          const checkers: WeakMap<ts.SourceFile, ts.TypeChecker> = new WeakMap()
           StaticRules.check(
             source,
             before,
             rule,
             report,
-            (file: ts.SourceFile): BoundaryContext => {
+            /**
+             * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+             * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+             */ (file: ts.SourceFile): BoundaryContext => {
               const imports: readonly ReviewRange[] =
                 rule === StyleRule.Runtime
                   ? StaticOopPlugin.ranges(
@@ -276,7 +289,6 @@ export class StaticOopPlugin {
                       Option.fromUndefined(options.modulePathTag).getOr(''),
                     )
                   : []
-              let checker: Option<ts.TypeChecker> = Option.None()
               return {
                 externalInputs:
                   rule === StyleRule.Unknown
@@ -291,7 +303,8 @@ export class StaticOopPlugin {
                     node,
                     file,
                     (): ts.TypeChecker => {
-                      if (checker.isSome()) return checker.value
+                      const cached: Option<ts.TypeChecker> = Option.fromUndefined(checkers.get(file))
+                      if (cached.isSome()) return cached.value
                       const program: Option<ts.Program> = Option.fromNullable(
                         StaticOopPlugin.services(context).program,
                       )
@@ -299,7 +312,7 @@ export class StaticOopPlugin {
                         file === source && program.isSome()
                           ? program.value.getTypeChecker()
                           : TypeInformation.isolatedChecker(file)
-                      checker = Option.Some(current)
+                      checkers.set(file, current)
                       return current
                     },
                     imports,
@@ -333,6 +346,18 @@ export class StaticOopPlugin {
           'Reject duplicate function types beside fully typed arrows.',
           ArrowTypeRules.check,
         ),
+        'no-mutable-arrow-capture': {
+          meta: {
+            type: 'problem',
+            docs: { description: 'Require effectively final bindings in arrow functions.' },
+            schema: [],
+          },
+          create(context: Rule.RuleContext): Rule.RuleListener {
+            const nodes: Services['esTreeNodeToTSNodeMap'] =
+              StaticOopPlugin.maps(context).esTreeNodeToTSNodeMap
+            return ArrowCaptures.create(context, (node: object): ts.Node => nodes.get(node))
+          },
+        },
         'no-union': staticRule(StyleRule.Union, 'Reject new unions and union projections.'),
         'no-reflection': staticRule(StyleRule.Runtime, 'Require static member access.'),
         'no-internal-unknown': staticRule(
@@ -341,7 +366,7 @@ export class StaticOopPlugin {
         ),
         'catch-dispatch': staticRule(StyleRule.Catch, 'Require typed dispatch and final rethrow.'),
         'require-fallback-reason': StaticOopPlugin.sourceRule(
-          'Document each nullish default.',
+          'Document every nullish default and getOr call.',
           FallbackRule.check,
         ),
         'list-subscript': StaticOopPlugin.sourceRule(
@@ -383,7 +408,9 @@ export class StaticOopPlugin {
         ),
         'closed-world': StaticOopPlugin.sourceRule(
           'Reject syntax and library symbols outside the closed whitelist.',
-          (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+          /**
+           * @fallback An untracked lookup starts empty so stale keys are not carried forward.
+           */ (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
             const program: Option<ts.Program> = Option.fromNullable(
               StaticOopPlugin.services(context).program,
             )

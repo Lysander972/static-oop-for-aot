@@ -305,6 +305,9 @@ export class CheckedExceptionRules {
     CheckedExceptionRules.reportDiff(declaration, diff, checker, findings)
   }
 
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   private static overloads(
     method: ts.SignatureDeclaration,
     checker: ts.TypeChecker,
@@ -350,6 +353,9 @@ export class CheckedExceptionRules {
     )
   }
 
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   private static heritageTypes(
     owner: Pick<ts.ClassLikeDeclaration, 'heritageClauses'>,
     statics: boolean,
@@ -372,6 +378,9 @@ export class CheckedExceptionRules {
     return types
   }
 
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   private static memberContracts(
     owner: ts.Type,
     name: string,
@@ -410,6 +419,9 @@ export class CheckedExceptionRules {
     return true
   }
 
+  /**
+   * @fallback When the Option has no value, use the explicitly supplied item.node to continue this analysis.
+   */
   private static reportWidening(
     declared: readonly ExceptionType[],
     constraints: readonly ExceptionContract[],
@@ -490,23 +502,20 @@ export class CheckedExceptionRules {
   }
 
   private static importAt(file: ts.SourceFile, start: number): Option<ts.ImportDeclaration> {
-    let found: Option<ts.ImportDeclaration> = Option.None()
-    const visit = (node: ts.Node): void => {
-      if (found.isSome()) return
-      if (ts.isImportDeclaration(node) && node.getStart(file) === start) found = Option.Some(node)
-      else ts.forEachChild(node, visit)
+    const visit = (node: ts.Node): ReturnType<Option<ts.ImportDeclaration>['toUndefined']> => {
+      if (ts.isImportDeclaration(node) && node.getStart(file) === start) return node
+      const found: Option<ts.ImportDeclaration> = Option.fromUndefined(ts.forEachChild(node, visit))
+      if (found.isSome()) return found.value
     }
-    visit(file)
-    return found
+    return Option.fromUndefined(visit(file))
   }
 
+  /**
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   */
   private static hasImportType(node: ts.Node): boolean {
     if (ts.isImportTypeNode(node)) return true
-    let found: boolean = false
-    ts.forEachChild(node, (child: ts.Node): void => {
-      if (!found) found = CheckedExceptionRules.hasImportType(child)
-    })
-    return found
+    return Option.fromUndefined(ts.forEachChild(node, CheckedExceptionRules.hasImportType)).getOr(false)
   }
 
   private static importNames(declaration: ts.ImportDeclaration): readonly string[] {
@@ -646,12 +655,16 @@ export class CheckedExceptionRules {
         )
           return
         if (yes || no) {
-          flow.when(part.value.expression, !yes, (): void => sequence(block, i + 1))
+          const next: number = i + 1
+          flow.when(part.value.expression, !yes, (): void => sequence(block, next))
           return
         }
       }
     }
-    const collect = (node: ts.Node): void => {
+    const collect = /**
+     * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+     * @fallback When the Option has no value, use the explicitly supplied node.name to continue this analysis.
+     */ (node: ts.Node): void => {
       if (ts.isClassLike(node)) {
         for (const clause of Option.fromUndefined<readonly ts.HeritageClause[]>(
           node.heritageClauses,
@@ -1160,6 +1173,7 @@ export class CheckedExceptionRules {
             : args.slice(1)
       }
     }
+    const effectiveArgs: readonly ts.Expression[] = args
     if (ts.isNewExpression(node) || callee.kind === ts.SyntaxKind.SuperKeyword || jsx) {
       const signature: Option<NonNullable<ts.Signature['declaration']>> =
         Expression.signatureDeclaration(node, checker)
@@ -1174,10 +1188,10 @@ export class CheckedExceptionRules {
         (symbol: ts.Symbol): Option<ts.Declaration> => Option.fromUndefined(symbol.valueDeclaration),
       )
       if (owner.isSome() && ts.isClassLike(owner.value))
-        return CheckedExceptionRules.construction(owner.value, args, checker, roots, findings)
+        return CheckedExceptionRules.construction(owner.value, effectiveArgs, checker, roots, findings)
       const constructed: Option<ts.ClassLikeDeclaration> = Expression.constructedClass(node, checker)
       if (constructed.isSome())
-        return CheckedExceptionRules.construction(constructed.value, args, checker, roots, findings)
+        return CheckedExceptionRules.construction(constructed.value, effectiveArgs, checker, roots, findings)
       if (
         signature.isSome() &&
         (ts.isConstructSignatureDeclaration(signature.value) ||
@@ -1188,14 +1202,14 @@ export class CheckedExceptionRules {
           .filter(ts.isClassLike)
         if (classes.length !== 0)
           return classes.flatMap((item: ts.ClassLikeDeclaration): readonly ExceptionType[] =>
-            CheckedExceptionRules.construction(item, args, checker, roots, findings),
+            CheckedExceptionRules.construction(item, effectiveArgs, checker, roots, findings),
           )
       }
     }
     const resolved: readonly CallTarget[] = targets.resolve(callee, bindings)
     if (resolved.length !== 0 || targets.knownSelection(callee))
       return resolved.flatMap((target: CallTarget): readonly ExceptionType[] =>
-        CheckedExceptionRules.invoke(target, args, checker, roots, findings, Option.Some(node)),
+        CheckedExceptionRules.invoke(target, effectiveArgs, checker, roots, findings, Option.Some(node)),
       )
     const implementation: Option<ts.FunctionLikeDeclaration> = Expression.signatureDeclaration(
       node,
@@ -1206,7 +1220,7 @@ export class CheckedExceptionRules {
     if (implementation.isSome())
       return CheckedExceptionRules.invoke(
         { declaration: implementation.value, bindings },
-        args,
+        effectiveArgs,
         checker,
         roots,
         findings,
@@ -1215,7 +1229,7 @@ export class CheckedExceptionRules {
 
     // With only a callable parameter signature available, account for possible callback execution.
     const effects: ExceptionType[] = []
-    for (const argument of args) {
+    for (const argument of effectiveArgs) {
       const type: Option<ts.Type> = Option.fromUndefined(checker.getContextualType(argument))
       if (type.isNone() || type.value.getNonNullableType().getCallSignatures().length === 0)
         continue

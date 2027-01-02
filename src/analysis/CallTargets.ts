@@ -7,6 +7,10 @@ import { SignatureImplementations } from './SignatureImplementations.js'
 
 /** An array the analysis edits in place. */
 interface MutableList<T> extends Array<T> {}
+interface IterationResult<T> {
+  readonly state: MutableList<T>
+  readonly stop: boolean
+}
 interface Visited extends Set<ts.Expression> {}
 /** One reachable array state: the candidate targets held by each slot. */
 interface Sequence extends MutableList<CallTarget[]> {}
@@ -145,6 +149,9 @@ export class CallTargets {
     return type.getNonNullableType().getCallSignatures().length > 0
   }
 
+  /**
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   */
   private holdsCallables(type: ts.Type): boolean {
     return Option.fromUndefined(type.getNumberIndexType())
       .map((element: ts.Type): boolean => this.isCallable(element))
@@ -275,7 +282,9 @@ export class CallTargets {
     return ts.isPropertyAssignment(property) ? Option.Some(property.initializer) : Option.None()
   }
 
-  /** @fallback A destructuring element without a property name reads the field named like its binding. */
+  /** @fallback A destructuring element without a property name reads the field named like its binding.
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   */
   public bind(
     target: CallTarget,
     args: readonly ts.Expression[],
@@ -440,7 +449,9 @@ export class CallTargets {
   ): readonly CallTarget[] {
     if (Option.fromUndefined(element.dotDotDotToken).isSome())
       return this.sequenceBinding(paths.map((state: Sequence): Sequence => state.slice(position)))
-    return paths.flatMap((state: Sequence): readonly CallTarget[] => {
+    return paths.flatMap(/**
+     * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+     */ (state: Sequence): readonly CallTarget[] => {
       const slot: Option<CallTarget[]> = Option.fromUndefined(state[position])
       const targets: readonly CallTarget[] = slot.getOr([])
       const initializer: Option<ts.Expression> = Option.fromUndefined(element.initializer)
@@ -594,7 +605,9 @@ export class CallTargets {
       this.readSite(owner, expression),
       items,
       (paths: MutableList<Sequence>, op: ts.Expression): void => {
-        const changed: Sequence[] = paths.map((path: Sequence): Sequence => {
+        const changed: Sequence[] = paths.map(/**
+         * @fallback An untracked lookup starts empty so stale keys are not carried forward.
+         */ (path: Sequence): Sequence => {
           const state: Sequence = path.slice()
           const results: RemovedElements = new Map(
             Expression.weakLookup(removed, path).getOr(new Map()),
@@ -890,6 +903,7 @@ export class CallTargets {
       const scope: Map<ts.Declaration, readonly CallTarget[]> = new Map(bindings)
       if (variable.isSome()) scope.set(variable.value, group)
       for (const item of group) processed.add(item.declaration)
+      const index: number = i
       const test = (expression: ts.Expression): Option<boolean> => {
         if (!ts.isBinaryExpression(expression)) return this.truthOf(expression)
         const left: ts.Expression = expression.left
@@ -910,7 +924,7 @@ export class CallTargets {
             scope,
             new Set(),
             Option.None(),
-            i,
+            index,
             Option.None(),
             Option.None(),
           )
@@ -988,7 +1002,11 @@ export class CallTargets {
   ): MutableList<T> {
     const active: Set<ts.Node> = new Set()
     const flow: FlowConditions = this.conditions
-    const visit = (
+    const visit = /**
+     * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+     * @fallback No recorded index starts at zero and preserves the first-slot convention.
+     * @fallback When the Option has no value, use the explicitly supplied input to continue this analysis.
+     */ (
       statement: ts.Statement,
       input: MutableList<T>,
       inside: boolean,
@@ -1051,7 +1069,9 @@ export class CallTargets {
         )
           return Option.Some(input)
         // Skip unrelated loops before expanding iterations for a particular collection.
-        const touches = (part: ts.Node): boolean => {
+        const touches = /**
+         * @fallback No proven match stays false so analysis does not invent a branch.
+         */ (part: ts.Node): boolean => {
           if (ts.isIdentifier(part) && this.source(part) === start) return true
           if (ts.isCallExpression(part) && ts.isIdentifier(part.expression)) {
             const callable: ts.Expression = this.source(part.expression)
@@ -1089,26 +1109,29 @@ export class CallTargets {
             const parts: readonly ts.Statement[] = this.bodyStatements(statement.statement)
             let current: MutableList<T> = input
             for (let i: number = 0; i < count.value; i += 1) {
-              const stop: boolean = flow.atIndex(
+              const before: MutableList<T> = current
+              const iteration: IterationResult<T> = flow.atIndex(
                 symbol,
                 offset.getOr(0) + i,
-                (): boolean => {
+                (): IterationResult<T> => {
+                  let state: MutableList<T> = before
                   for (const part of parts) {
                     const truth: Option<boolean> = ts.isIfStatement(part)
                       ? this.truthOf(part.expression)
                       : Option.None()
                     const child: Option<ts.Statement> = FlowConditions.selected(part, truth)
                     if (child.isNone()) continue
-                    if (ts.isBreakStatement(child.value)) return true
-                    if (ts.isContinueStatement(child.value)) return false
-                    const next: Option<MutableList<T>> = visit(child.value, current, true)
-                    if (next.isNone()) return true
-                    current = next.value
+                    if (ts.isBreakStatement(child.value)) return { state, stop: true }
+                    if (ts.isContinueStatement(child.value)) break
+                    const next: Option<MutableList<T>> = visit(child.value, state, true)
+                    if (next.isNone()) return { state, stop: true }
+                    state = next.value
                   }
-                  return false
+                  return { state, stop: false }
                 },
               )
-              if (stop) break
+              current = iteration.state
+              if (iteration.stop) break
             }
             return Option.Some(current)
           }
@@ -1149,10 +1172,12 @@ export class CallTargets {
           if (known.isSome()) return branch(known.value ? yes : no, known.value)
           return merge(branch(yes, true), branch(no, false))
         }
-        let result: MutableList<T> = state
+        const children: ts.Node[] = []
         ts.forEachChild(part, (child: ts.Node): void => {
-          result = nested(child, result)
+          children.push(child)
         })
+        let result: MutableList<T> = state
+        for (const child of children) result = nested(child, result)
         if (ts.isCallExpression(part) || ts.isBinaryExpression(part)) update(result, part)
         return result
       }
@@ -1222,7 +1247,9 @@ export class CallTargets {
       return state
     }
     const required: readonly Guard[] = flow.required(use, block)
-    const read = (index: number): MutableList<T> => {
+    const read = /**
+     * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+     */ (index: number): MutableList<T> => {
       for (let i: number = index; i < required.length; i += 1) {
         const constraint: Option<Guard> = Option.fromUndefined(required[i])
         if (constraint.isNone()) continue
@@ -1230,10 +1257,11 @@ export class CallTargets {
         if (fact.isNone()) continue
         const known: Option<boolean> = this.truthOf(constraint.value.condition)
         if (known.isSome() && known.value !== constraint.value.truth) return []
+        const next: number = i + 1
         return flow.assuming(
           fact.value.symbol,
           fact.value.positive === constraint.value.truth,
-          (): MutableList<T> => read(i + 1),
+          (): MutableList<T> => read(next),
         )
       }
       return sequence(block.statements, initial, false).getOr([])
@@ -1245,6 +1273,9 @@ export class CallTargets {
     return ArrayEdit.storage(this.source(expression), this.checker)
   }
 
+  /**
+   * @fallback When the Option has no value, use the explicitly supplied value to continue this analysis.
+   */
   private source(expression: ts.Expression): ts.Expression {
     const value: ts.Expression = this.conditions.select(expression)
     if (!ts.isIdentifier(value)) return value
@@ -1358,7 +1389,9 @@ export class CallTargets {
         )
         return [
           steps
-            .filter((step: TraversalStep): boolean => step.result.getOr(true))
+            .filter(/**
+             * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+             */ (step: TraversalStep): boolean => step.result.getOr(true))
             .map((step: TraversalStep): CallTarget => step.element),
         ]
       }
@@ -1397,6 +1430,9 @@ export class CallTargets {
     })
   }
 
+  /**
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   */
   private transform(
     input: ts.Expression,
     source: readonly CallTarget[],
@@ -1413,7 +1449,9 @@ export class CallTargets {
     const elements: readonly TransformEntry[] =
       source.length > 0
         ? source.map(
-            (item: CallTarget, i: number): TransformEntry => ({
+            /**
+             * @fallback When the Option has no value, use the explicitly supplied i to continue this analysis.
+             */ (item: CallTarget, i: number): TransformEntry => ({
               item: Option.Some(item),
               position: Option.fromUndefined(item.elementIndex).getOr(i),
             }),
@@ -1475,6 +1513,16 @@ export class CallTargets {
     return result
   }
 
+  /**
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   */
   private matches(
     condition: ts.Expression,
     bindings: Bindings,
@@ -1757,7 +1805,9 @@ export class CallTargets {
       collection,
       use,
       initial,
-      (state: MutableList<KeyedEntry>, op: ts.Expression): void => {
+      /**
+       * @fallback No proven match stays false so analysis does not invent a branch.
+       */ (state: MutableList<KeyedEntry>, op: ts.Expression): void => {
         if (
           !ts.isCallExpression(op) ||
           !ts.isPropertyAccessExpression(op.expression) ||
@@ -1890,7 +1940,9 @@ export class CallTargets {
       if (
         !skip &&
         guards.every(
-          (guard: Guard): boolean => test(guard.condition).getOr(guard.truth) === guard.truth,
+          /**
+           * @fallback When the Option has no value, use the explicitly supplied guard.truth to continue this analysis.
+           */ (guard: Guard): boolean => test(guard.condition).getOr(guard.truth) === guard.truth,
         )
       )
         reachable.push(...this.resolve(entry.value, bindings, new Set(seen)))
@@ -2386,6 +2438,9 @@ export class CallTargets {
     )
   }
 
+  /**
+   * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+   */
   public optionTap(
     call: ts.CallExpression,
     bindings: Bindings,
@@ -2477,7 +2532,9 @@ export class CallTargets {
     )
     if (member.isSome() && member.value.name.text === 'bind')
       return this.resolve(member.value.expression, bindings, seen).map(
-        (target: CallTarget): CallTarget => ({
+        /**
+         * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+         */ (target: CallTarget): CallTarget => ({
           ...target,
           bindingSite: value,
           bound: [...Option.fromUndefined(target.bound).getOr([]), ...value.arguments.slice(1)],

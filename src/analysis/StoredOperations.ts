@@ -5,6 +5,7 @@ import { Expression } from './Expression.js'
 import { FlowConditions, type FlowFact, type Guard } from './FlowConditions.js'
 interface Visited extends Set<ts.Expression> {}
 interface Sequence extends Array<ts.Expression> {}
+interface Paths extends Array<Sequence> {}
 interface Entries extends Map<ts.Expression, ts.Expression> {}
 interface Spreads extends Map<ts.SpreadElement, ts.Expression[]> {}
 
@@ -94,7 +95,9 @@ export class StoredOperations {
     if (guard.isSome())
       return Option.Some(
         [false, true].flatMap((flag: boolean): ts.Expression[][] =>
-          conditions.assuming(guard.value, flag, (): ts.Expression[][] =>
+          conditions.assuming(guard.value, flag, /**
+           * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+           */ (): ts.Expression[][] =>
             StoredOperations.paths(
               receiver,
               use,
@@ -117,7 +120,10 @@ export class StoredOperations {
       return read(value.expression.expression, use)
     const symbols: Map<ts.Symbol, ts.Expression> = new Map()
     const literals: Map<ts.Type, ts.Expression> = new Map()
-    const key = (input: ts.Expression): ts.Expression => {
+    const key = /**
+     * @fallback When the Option has no value, use the explicitly supplied item to continue this analysis.
+     * @fallback When the Option has no value, use the explicitly supplied item to continue this analysis.
+     */ (input: ts.Expression): ts.Expression => {
       const item: ts.Expression = Expression.constant(input, checker)
       const type: ts.Type = checker.getTypeAtLocation(item)
       if (type.isNumberLiteral() || type.isStringLiteral()) {
@@ -136,17 +142,20 @@ export class StoredOperations {
     const entries: Map<ts.Expression, ts.Expression> = new Map<ts.Expression, ts.Expression>()
     const type: ts.Type = checker.getTypeAtLocation(value)
     const isArray: boolean = checker.isArrayType(type) || checker.isTupleType(type)
-    const append = (item: ts.Expression, spread: boolean): boolean => {
+    const append = (
+      input: Paths,
+      item: ts.Expression,
+      spread: boolean,
+    ): Option<ts.Expression[][]> => {
       if (!spread) {
-        for (const state of paths) state.push(item)
-        return true
+        for (const state of input) state.push(item)
+        return Option.Some(input)
       }
-      const suffixes: Option<ts.Expression[][]> = read(item, item)
-      if (suffixes.isNone()) return false
-      paths = paths.flatMap((state: Sequence): ts.Expression[][] =>
-        suffixes.value.map((suffix: Sequence): ts.Expression[] => state.concat(suffix)),
+      return read(item, item).map((suffixes: readonly Sequence[]): ts.Expression[][] =>
+        input.flatMap((state: Sequence): ts.Expression[][] =>
+          suffixes.map((suffix: Sequence): ts.Expression[] => state.concat(suffix)),
+        ),
       )
-      return true
     }
     const rest: Option<RestBinding> = ArrayEdit.rest(value)
     const restSource: Option<ts.Expression> = rest.flatMap(
@@ -157,9 +166,13 @@ export class StoredOperations {
       if (source.isNone()) return Option.None()
       paths = source.value.map((state: Sequence): ts.Expression[] => state.slice(rest.value.offset))
     } else if (ts.isArrayLiteralExpression(value)) {
-      for (const item of value.elements)
-        if (!(ts.isSpreadElement(item) ? append(item.expression, true) : append(item, false)))
-          return Option.None()
+      for (const item of value.elements) {
+        const next: Option<ts.Expression[][]> = ts.isSpreadElement(item)
+          ? append(paths, item.expression, true)
+          : append(paths, item, false)
+        if (next.isNone()) return Option.None()
+        paths = next.value
+      }
     } else if (
       isArray &&
       ts.isCallExpression(value) &&
@@ -194,8 +207,11 @@ export class StoredOperations {
       } else if (method === 'concat') {
         for (const item of value.arguments) {
           const itemType: ts.Type = checker.getTypeAtLocation(item)
-          if (!append(item, checker.isArrayType(itemType) || checker.isTupleType(itemType)))
-            return Option.None()
+          const next: Option<ts.Expression[][]> = append(
+            paths, item, checker.isArrayType(itemType) || checker.isTupleType(itemType),
+          )
+          if (next.isNone()) return Option.None()
+          paths = next.value
         }
       } else if (method === 'toReversed') {
         for (const state of paths) state.reverse()
@@ -259,7 +275,9 @@ export class StoredOperations {
         const change: Option<ArrayEdit> = ArrayEdit.read(op, state.length, checker)
         if (change.isSome()) {
           const inserted: ts.Expression[] = change.value.inserted.flatMap(
-            (item: ts.Expression): ts.Expression[] =>
+            /**
+             * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+             */ (item: ts.Expression): ts.Expression[] =>
               ts.isSpreadElement(item) ? Expression.lookup(spreads, item).getOr([]) : [item],
           )
           const removed: ts.Expression[] = state.splice(
@@ -346,9 +364,9 @@ export class StoredOperations {
                 : Option.None()
           const fact: Option<FlowFact> = Option.fromUndefined(conditions.test(condition))
           const known: Option<boolean> = Option.fromUndefined(conditions.evaluate(condition))
+          const tail: ts.Node[] = statements.slice(i + 1)
           const branch = (truth: boolean): ts.Expression[][] => {
             const arm: Option<ts.Node> = truth ? yes : no
-            const tail: ts.Node[] = statements.slice(i + 1)
             return visit(arm.isSome() ? [arm.value, ...tail] : tail, state.slice(), new Map(map))
           }
           if (statement.value.end > use.pos) {

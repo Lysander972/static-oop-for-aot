@@ -1231,6 +1231,85 @@ test('one documented fallback covers one operator in its own scope', () => {
   assert.deepEqual(select('require-fallback-reason',result).map(d=>d.line),[2])
 })
 
+test('every getOr call consumes one fallback reason for the whole call', () => {
+  const source = [
+    '/** @fallback Missing measurements have no numeric value. */',
+    'function read(x) {',
+    '  x.getOr(0)',
+    '  x.getOr(NaN)',
+    '  x ??= 0',
+    '}',
+    '/** @fallback Missing input defaults to zero. */',
+    'function other(x) {',
+    '  const run = /** @fallback A missing payload needs the requested sentinel. */ () => x.getOr((NaN))',
+    '  x ?? 0',
+    '  x.getOr(NaN)',
+    '}',
+    'function ordinary(x, NaN, Number) { x.getOr(NaN); x.getOr(Number.NaN) }',
+    'function ignored(x) { x.getOr(0); x.getOr("NaN"); x.other(NaN); x.getOr(x.NaN) }',
+    'function nested(x, y) { x.getOr(y.getOr(0)) }',
+  ].join('\n')
+  const rule = 'require-fallback-reason'
+  assert.deepEqual(select(rule, lint(source)).map(m => [m.line, m.column]),
+    [[4, 3], [5, 5], [11, 3], [13, 37], [13, 51],
+      [14, 23], [14, 35], [14, 65], [15, 25], [15, 33]])
+  assert.deepEqual(select(rule, lint(source, {rules: {'static-oop/require-fallback-reason': false}})), [])
+})
+
+test('arrows capture stable bindings, including one initialization per path', () => {
+  const source = [
+    'function run(flag, values, item) {',
+    '  let fixed = 1; const read = () => fixed + item.id',
+    '  let n; if (flag) n = 1; else n = 2; const branch = () => n',
+    '  let only; if (flag) return; only = 1; const later = () => only',
+    '  let first; [first = 0] = values; const head = () => first',
+    '  for (const value of values) { let copy; copy = value; const pick = () => copy }',
+    '  for (let i = 0; i < 3; i += 1) { const j = i; values.push(() => j) }',
+    '  for (let value of values) { const run = () => value }',
+    '  let state = { n: 0 }; const update = () => { state.n += 1; values[0] = state }',
+    '  let changed = 0; changed += 1; const shadow = (changed) => changed',
+    '  const local = () => { let x = 0; x += 1; return x }',
+    '  const typeOnly = (): typeof changed => 0',
+    '  const field = () => item.changed',
+    '}',
+  ].join('\n')
+  assert.deepEqual(select('no-mutable-arrow-capture', lint(source)), [])
+})
+
+test('arrows reject writes anywhere in the binding scope and missing initialization', () => {
+  const cases = [
+    'let x = 0; x = 1; return () => §x + x',
+    'let x = 0; const f = () => §x; x += 1; return f',
+    'let x = 0; return () => { §x++ }',
+    'let x = 0; return () => { §x = 2 }',
+    'let x = 0; function edit(){ x = 3 } return () => §x',
+    'let x = 0; [x] = xs; return () => ({ x: §x })',
+    'let x = 0; ({x} = obj); return () => () => §x',
+    'let x; if (flag) x = 1; return () => §x',
+    'let x; const f = () => §x; x = 1; return [f, () => x]',
+    'const f = () => §x; let x = 1; return f',
+    'let x; x = xs.map(() => §x); return () => x',
+    'let x; [x, x] = xs; return () => §x',
+    'let x; for (const item of xs) { x = item; xs.push(() => §x) }',
+    'let x; x = 1; if (flag) x = 2; return () => §x',
+    'let x; while (flag) { x = 1 } return () => §x',
+    'let x; return () => { §x = 1 }',
+    'for (let i = 0; i < 3; i += 1) xs.push(() => §i)',
+    'for (let x of xs) { x = 0; xs.push(() => §x) }',
+    'flag = false; return () => §flag',
+    'let x = 0; const f = () => §x; const g = () => §x; x = 1; return [f, g]',
+    'try {} catch (e) { e = 0; return () => §e }',
+  ].map((body, i) => 'function f' + i + '(flag, xs, obj) { ' + body + ' }')
+  const source = cases.join('\n').replaceAll('§', '')
+  const rule = 'no-mutable-arrow-capture'
+  for (const settings of [{}, {rules: 'all'}]) {
+    assert.deepEqual(select(rule, lint(source, settings)).map(m => [m.line, m.column, m.severity]),
+      cases.flatMap((line, i) => [...line.matchAll(/§/g)].map((mark, j) => [i + 1, mark.index + 1 - j, 2])))
+  }
+  assert.deepEqual(select(rule, lint(source, {rules: {'static-oop/no-mutable-arrow-capture': false}})), [])
+  assert.deepEqual(select(rule, lint(source, {tests: ['sample.ts']})), [])
+})
+
 test('optional properties, causes and shared plugin rules apply in the same config', () => {
   const result = lint('interface Bad { value?: string }\nclass Reader { read() { try { load() } catch (e) { throw new Error("failure") } } }')
   assert.ok(select('declarations',result).some(d=>d.line===1))

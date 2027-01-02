@@ -76,6 +76,7 @@
 | `no-type-assertion` | 类型注解、初始化、`satisfies`、控制流收窄 | `as`、尖括号断言、字段及变量的确定赋值断言。表达式后的非空断言另由 TypeScript ESLint 拒绝 |
 | `no-internal-unknown` | `catch` 绑定、Promise 拒绝回调的错误形参、配置并说明来源的外部输入 | 普通内部声明使用 `unknown` |
 | `no-redundant-arrow-type` | 箭头上写全形参与返回类型；仅通过箭头表达函数类型 | 声明处再抄写 `Write`、`(x: number) => void` 等与箭头重复的类型 |
+| `no-mutable-arrow-capture` | 箭头捕获 `const`、未改写的参数和每条路径只初始化一次的局部绑定 | 捕获时有路径未赋值，或绑定在所属作用域内被重新赋值 |
 
 相等判断统一使用 `===` 和 `!==`。ESLint 的 `eqeqeq` 会拒绝 `==` 和 `!=`，包括与 `null` 比较。
 
@@ -154,6 +155,14 @@ export class Update {
 
 `Option.fromUndefined` 只处理以 `undefined` 表示的缺值。输入含 `null` 时用 `Option.fromNullable`，包括同时含 `null` 和 `undefined` 的联合。可空判定也检查类型参数及泛型索引访问的约束。
 
+## 箭头函数捕获
+
+为避免 TSTL 生成的 Lua 闭包读到外层变量后续写入的值，箭头函数捕获遵循 Java 8 的 effectively final 原则。创建箭头时，每条可达路径都必须已给该绑定赋值，整个作用域内禁止再次赋值。先声明的 `let n: number` 可以在 `if/else` 两支各初始化一次。参数、`catch` 绑定和 `for...of` 每轮声明的变量进入作用域时已有值。
+
+检查按词法绑定区分同名变量。箭头内外的赋值、复合赋值、解构写回和自增自减都算写入。即使回调立即执行，也适用同一规则。类型引用不产生捕获。固定引用仍可更新对象字段和数组元素，其他写入限制继续适用。
+
+例如，计数循环中的 `i += 1` 使 `() => i` 违规。需要记录本轮下标时，在循环体内先写 `const index: number = i`，再保存 `(): number => index`。复制对象引用仍会让闭包持有该对象，需要保留字段值时应直接提取该字段。
+
 ## 异常和缺值
 
 异常检查按类型继承关系比较声明和推导出的逸出异常。缺失检查只要求覆盖受检异常。多余检查保留重写方法需要的基类实例方法契约，即使基类的默认实现本身不抛出该异常。无方法体的签名只检查重复和已由父类覆盖的冗余标签。方法引用保留接收者的静态契约，调用时才传播。重载优先使用匹配签名自己的声明，未标注时沿用实现声明。
@@ -166,7 +175,7 @@ export class Update {
 | `checked-exceptions` | 捕获或在所属声明上用官方 JSDoc `@throws {异常类}` 覆盖全部逸出受检异常。父类异常覆盖子类。抛出 `UncheckedException` 子类不要求声明或捕获 | 漏声明受检异常、非法异常类型、顶层未处理受检异常、重写或实现扩大基类、抽象方法或接口的受检异常范围、JSDoc `import()` |
 | `no-redundant-throws` | 仅声明可能逸出的受检或非受检类型 | 重复类型、已由父类覆盖的子类、已处理或不会逸出的类型 |
 | `catch-dispatch` | 绑定为 `unknown`，类型分派从具体到一般，末尾 `else` 原样重抛。分支可以是受检异常、非受检异常或 `TypeError` | 错误的绑定类型、非类型分派、丢失原异常。分支顺序和受检类型覆盖由异常检查共同验证 |
-| `require-fallback-reason` | 所属方法、构造器或访问器上逐处说明 `@fallback` 理由 | `??`、`??=` 缺少登记，空理由或借用外层登记 |
+| `require-fallback-reason` | 每个 `??`、`??=` 和 `getOr(...)` 在所属函数或方法声明上逐处说明 `@fallback` 理由 | 任一空值默认运算或 `getOr` 调用缺少登记、理由为空，或借用外层函数的登记 |
 | `no-redundant-option` | 变量或字段可能写入 `None` | 变量或字段的所有赋值都保证为 `Some`，必须移除 `Option` 包装 |
 | `no-redundant-nullable` | 存在可能缺值的赋值路径 | 变量或字段的所有赋值都非空，必须移除多余的 `null`、`undefined` 或字段 `?` 标注 |
 | `no-redundant-null-check` | 比较结果仍有两种可能，如用 `typeof x === 'object'` 区分数组和 `undefined` | 非空值与 `null` 或 `undefined` 的相等、不等或大小比较。按当前位置的类型，`typeof` 与类型名的 `==`、`===`、`!=`、`!==` 比较恒真或恒假也报错。支持左右互换、`switch` 分支和 `Object.is` |

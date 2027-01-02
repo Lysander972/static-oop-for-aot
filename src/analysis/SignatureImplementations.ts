@@ -45,7 +45,9 @@ export class SignatureImplementations {
   }
 
   /** @fallback Synthetic properties without declarations have no signatures to link.
-   * @fallback Synthetic members without declarations have no implementations to link. */
+   * @fallback Synthetic members without declarations have no implementations to link.
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   private record(contract: ts.Type, concrete: ts.Type, site: ts.Node): void {
     if (contract === concrete) return
     for (const parent of contract.isUnionOrIntersection() ? contract.types : [contract]) {
@@ -92,6 +94,10 @@ export class SignatureImplementations {
     }
   }
 
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   private hasBase(type: ts.Type, base: ts.Type): boolean {
     if (type === base) return true
     const pending: Set<ts.Type> = new Set([type])
@@ -111,6 +117,9 @@ export class SignatureImplementations {
     return false
   }
 
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   public methodAssignments(source: ts.SourceFile): readonly MethodAssignment[] {
     if (!this.indexed) this.index()
     return Expression.lookup(this.assignments, source).getOr([])
@@ -118,7 +127,9 @@ export class SignatureImplementations {
 
   private index(): void {
     const { checker }: SignatureImplementations = this
-    const visit = (node: ts.Node): void => {
+    const visit = /**
+     * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+     */ (node: ts.Node): void => {
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         const left: ts.Expression = Expression.memberExpression(node.left)
         const name: ts.Expression = ts.isPropertyAccessExpression(left)

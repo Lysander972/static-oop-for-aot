@@ -184,8 +184,15 @@ and `optionContract` from previous configurations. Import `Option`, `Dict` and
 checks `Option` variables and fields whose writes always produce `Some`.
 `static-oop/no-redundant-nullable` reports a nullable variable or field when every
 write is non-nullish. Both checks use the project's TypeScript types and run by
-default in typed mode. Each nullish default requires a reason
-on its owning declaration via `@fallback`.
+default in typed mode. Each `??`, `??=` and `getOr(...)` call requires its own
+`@fallback` reason on the enclosing declaration.
+
+`static-oop/no-mutable-arrow-capture` requires effectively final bindings in
+arrow functions. Assign a local once on every path before creating the arrow.
+Reassigning it anywhere in its scope, including inside the arrow, is an error.
+For a changing loop index, capture a per-iteration `const` instead. A stable
+object reference can still be used to update fields or array elements.
+The rule runs on implementation files even with `typed: false`.
 
 `static-oop/no-redundant-null-check` rejects equality and ordering comparisons
 between a non-nullable value and `null` or `undefined` in either order. It also

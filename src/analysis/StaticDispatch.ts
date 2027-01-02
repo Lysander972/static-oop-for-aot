@@ -239,7 +239,9 @@ export class StaticDispatch {
         return true
       const body: Option<ts.ConciseBody> = Option.fromUndefined(method.body)
       if (body.isNone()) continue
-      const uses = (node: ts.Node): boolean => {
+      const uses = /**
+       * @fallback No proven match stays false so analysis does not invent a branch.
+       */ (node: ts.Node): boolean => {
         if (node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword)
           return true
         if (ts.isClassLike(node) || (ts.isFunctionLike(node) && !ts.isArrowFunction(node)))

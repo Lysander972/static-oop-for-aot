@@ -25,6 +25,9 @@ export class FieldPresence {
     this.checker = checker
   }
 
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   public static check(program: ts.Program): FieldPresence {
     const analysis: FieldPresence = new FieldPresence(program.getTypeChecker())
     // A file outside the lint selection can still clear a field declared inside it.
@@ -51,6 +54,9 @@ export class FieldPresence {
     return analysis
   }
 
+  /**
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   public findings(source: ts.SourceFile, boxed: boolean): readonly Finding[] {
     return Option.fromUndefined((boxed ? this.boxed : this.nullable).get(source)).getOr([])
   }

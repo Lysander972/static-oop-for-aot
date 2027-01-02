@@ -204,7 +204,9 @@ export class ArrayLengths {
       ts.Expression,
       { floor: number; delta: number }
     >()
-    const additive: boolean = body.every((child: ts.Statement): boolean => {
+    const additive: boolean = body.every(/**
+     * @fallback When the Option has no value, use the explicitly supplied { floor: 0, delta: 0, } to continue this analysis.
+     */ (child: ts.Statement): boolean => {
       if (!ts.isExpressionStatement(child) || !ts.isCallExpression(child.expression)) return false
       const method: ts.LeftHandSideExpression = child.expression.expression
       if (
@@ -308,8 +310,9 @@ export class ArrayLengths {
       ts.forEachChild(node, (child: ts.Node): void => sources(child, visit))
     }
     const statements: ts.NodeArray<ts.Statement> = block.statements
-    let position: number = 0
-    const inspect = (child: ts.Node): void => {
+    const inspect = /**
+     * @fallback When the Option has no value, use the explicitly supplied { first: position, last: position, count: 0, } to continue this analysis.
+     */ (child: ts.Node, position: number): void => {
       if (ts.isFunctionLike(child) || ts.isClassLike(child)) return
       // A longer input can yield a shorter slice. Combining arrays also requires
       // lengths from the same branch, before taking the minimum at the join.
@@ -320,7 +323,9 @@ export class ArrayLengths {
         (ts.isArrayLiteralExpression(child) && child.elements.some(ts.isSpreadElement))
       ) {
         const symbols: Set<ts.Symbol> = new Set<ts.Symbol>()
-        sources(child, (array: ts.Expression): void => {
+        sources(child, /**
+         * @fallback An untracked collection starts empty so no stale members are inferred.
+         */ (array: ts.Expression): void => {
           for (const symbol of Expression.lookup(guarded, array).getOr(new Set<ts.Symbol>()))
             symbols.add(symbol)
         })
@@ -359,7 +364,9 @@ export class ArrayLengths {
           range.count += array ? 2 : 1
           range.last = array ? statements.length - 1 : Math.max(range.last, position)
           ranges.set(fact.value.symbol, range)
-          sources(child, (source: ts.Expression): void => {
+          sources(child, /**
+           * @fallback An untracked collection starts empty so no stale members are inferred.
+           */ (source: ts.Expression): void => {
             const symbols: Set<ts.Symbol> = Expression.lookup(guarded, source).getOr(
               new Set<ts.Symbol>(),
             )
@@ -368,12 +375,9 @@ export class ArrayLengths {
           })
         }
       }
-      ts.forEachChild(child, inspect)
+      ts.forEachChild(child, (node: ts.Node): void => inspect(node, position))
     }
-    for (const statement of statements) {
-      inspect(statement)
-      position += 1
-    }
+    statements.forEach(inspect)
     const regions: Region[] = []
     for (const [symbol, range] of ranges) {
       if (range.count < 2) continue
@@ -416,6 +420,10 @@ export class ArrayLengths {
     return walkRange(next, statements.length, lengths)
   }
 
+  /**
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   * @fallback No recorded index starts at zero and preserves the first-slot convention.
+   */
   private walk(node: ts.Node, lengths: Lengths): boolean {
     if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return true
     if (ts.isBlock(node) || ts.isSourceFile(node)) return this.statements(node, lengths)

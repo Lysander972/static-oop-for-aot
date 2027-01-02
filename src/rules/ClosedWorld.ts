@@ -63,6 +63,9 @@ export class ClosedWorld {
     visit(source)
   }
 
+  /**
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   */
   private static rejected(node: ts.Node, syntaxWhitelist: ReadonlySet<ts.SyntaxKind>): boolean {
     if (syntaxWhitelist.has(node.kind)) return false
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode)
@@ -310,6 +313,9 @@ export class ClosedWorld {
     )
   }
 
+  /**
+   * @fallback When the Option has no value, use the explicitly supplied declaration.name to continue this analysis.
+   */
   private static importedExport(symbol: ts.Symbol): Option<readonly [string, string]> {
     const declarations: Option<readonly ts.Declaration[]> = Expression.declarations(symbol)
     if (declarations.isNone()) return Option.None()

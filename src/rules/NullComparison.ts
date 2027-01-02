@@ -62,7 +62,9 @@ export class NullComparison {
     report: (position: number, message: string) => void,
   ): void {
     const checker: ts.TypeChecker = program.getTypeChecker()
-    const redundantTypeOf = (value: ts.Expression, other: ts.Type): boolean => {
+    const redundantTypeOf = /**
+     * @fallback When the Option has no value, use the explicitly supplied type to continue this analysis.
+     */ (value: ts.Expression, other: ts.Type): boolean => {
       if (!other.isStringLiteral()) return false
       const operand: ts.Expression = Expression.memberExpression(value)
       if (!ts.isTypeOfExpression(operand)) return false

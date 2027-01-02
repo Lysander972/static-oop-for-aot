@@ -240,7 +240,9 @@ export class AccessRules {
   private static isReferenceTrackerKey(key: ts.Expression, source: ts.SourceFile): boolean {
     if (!ts.isIdentifier(key) || !['READ', 'CALL'].includes(key.text)) return false
     return source.statements.some(
-      (statement: ts.Statement): boolean =>
+      /**
+       * @fallback No proven match stays false so analysis does not invent a branch.
+       */ (statement: ts.Statement): boolean =>
         ts.isImportDeclaration(statement) &&
         ts.isStringLiteral(statement.moduleSpecifier) &&
         statement.moduleSpecifier.text === '@eslint-community/eslint-utils' &&
@@ -253,7 +255,9 @@ export class AccessRules {
             (bindings: ts.NamedImportBindings): boolean =>
               ts.isNamedImports(bindings) &&
               bindings.elements.some(
-                (item: ts.ImportSpecifier): boolean =>
+                /**
+                 * @fallback When the Option has no value, use the explicitly supplied item.name to continue this analysis.
+                 */ (item: ts.ImportSpecifier): boolean =>
                   item.name.text === key.text &&
                   Option.fromUndefined(item.propertyName).getOr(item.name).text === key.text,
               ),

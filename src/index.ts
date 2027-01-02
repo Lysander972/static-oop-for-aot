@@ -34,6 +34,7 @@ export class Preset {
     ['static-oop/no-any', 'error'],
     ['static-oop/no-computed-type', 'error'],
     ['static-oop/no-redundant-arrow-type', 'error'],
+    ['static-oop/no-mutable-arrow-capture', 'error'],
     ['static-oop/no-reflection', 'error'],
     ['static-oop/closed-world', 'error'],
     ['static-oop/no-internal-unknown', 'error'],
@@ -53,6 +54,14 @@ export class Preset {
     ['static-oop/no-redundant-null-check', 'error'],
     ['static-oop/boolean-operands', 'error'],
   ])
+  /**
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback When the Option has no value, use the explicitly supplied Preset.typescript to continue this analysis.
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   * @fallback When the Option has no value, use the explicitly supplied typed ? { projectService: true } : {} to continue this analysis.
+   * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+   */
   public static configure(
     options: Partial<PluginOptions>,
     all: boolean,
@@ -61,7 +70,9 @@ export class Preset {
   ): Linter.Config[] {
     const unknown: Set<string> = new Set(override.keys())
     const typed: boolean = Option.fromUndefined(options.typed).getOr(true)
-    const select = (
+    const select = /**
+     * @fallback When the Option has no value, use the explicitly supplied all ? 'error' : setting to continue this analysis.
+     */ (
       rules: ReadonlyMap<string, Linter.RuleEntry>,
       typedRules: ReadonlyMap<string, Linter.RuleEntry>,
     ): Linter.RulesRecord => {

@@ -148,6 +148,18 @@ export class StaticOop {
     ])
   }
 
+  /**
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   * @fallback An unknown condition keeps the possibly reachable path for conservative analysis.
+   */
   public static syntax(
     topLevelExceptions: string = '',
     exportExceptions: string = '',

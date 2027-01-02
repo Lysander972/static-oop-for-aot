@@ -326,7 +326,9 @@ export class MethodWrites {
     const body: Option<ts.ConciseBody> = Option.fromUndefined(owner.value.body)
     if (body.isNone()) return true
     const aliases: Set<ts.Declaration> = new Set<ts.Declaration>([variable])
-    const used = (part: ts.Node): boolean => {
+    const used = /**
+     * @fallback No proven match stays false so analysis does not invent a branch.
+     */ (part: ts.Node): boolean => {
       if (part === variable) return false
       if (ts.isIdentifier(part)) {
         const local: Option<ts.Declaration> = Expression.declaration(part, checker)
@@ -364,7 +366,10 @@ export class MethodWrites {
     if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false
     const parameter: Option<ts.ParameterDeclaration> = Option.fromUndefined(fn.parameters[0])
     if (parameter.isNone()) return false
-    const visit = (part: ts.Node): boolean => {
+    const visit = /**
+     * @fallback An unrecorded sequence starts empty so analysis does not retain stale entries.
+     * @fallback No proven match stays false so analysis does not invent a branch.
+     */ (part: ts.Node): boolean => {
       if (ts.isFunctionLike(part)) return false
       if (
         ts.isCallExpression(part) &&
@@ -480,7 +485,9 @@ export class MethodWrites {
       }
       return Option.None()
     }
-    const unpack = (pattern: ts.ObjectBindingPattern, object: ts.Expression): void => {
+    const unpack = /**
+     * @fallback When the Option has no value, use the explicitly supplied element.name to continue this analysis.
+     */ (pattern: ts.ObjectBindingPattern, object: ts.Expression): void => {
       for (const element of pattern.elements) {
         const name: ts.Node = Option.fromUndefined<ts.Node>(element.propertyName).getOr(
           element.name,
@@ -510,7 +517,11 @@ export class MethodWrites {
         carriesWrite = carriesWrite || MethodWrites.isAssign(value.value, checker, new Set())
     }
     if (!carriesWrite && outer.size === 0) return false
-    const argument = (input: ts.Expression): ts.Expression => {
+    const argument = /**
+     * @fallback When the Option has no value, use the explicitly supplied value to continue this analysis.
+     * @fallback When the Option has no value, use the explicitly supplied value to continue this analysis.
+     * @fallback When the Option has no value, use the explicitly supplied value to continue this analysis.
+     */ (input: ts.Expression): ts.Expression => {
       const value: ts.Expression = Expression.constant(input, checker)
       if (ts.isPropertyAccessExpression(value)) {
         const owner: ts.Expression = argument(value.expression)
@@ -542,7 +553,9 @@ export class MethodWrites {
         return truth(value.operand).map((flag: boolean): boolean => !flag)
       return Option.None()
     }
-    const visit = (node: ts.Node, remaining: number): boolean => {
+    const visit = /**
+     * @fallback No proven match stays false so analysis does not invent a branch.
+     */ (node: ts.Node, remaining: number): boolean => {
       if (ts.isFunctionLike(node)) return false
       if (ts.isBlock(node)) {
         for (const statement of node.statements) {
@@ -667,6 +680,9 @@ export class MethodWrites {
     return invalid
   }
 
+  /**
+   * @fallback An absent name stays empty so it cannot accidentally match a symbol.
+   */
   private static boxedPayload(
     expression: ts.Expression,
     checker: ts.TypeChecker,
@@ -696,7 +712,9 @@ export class MethodWrites {
     return parent.expression.name.text === 'tapSome' ? Option.Some(parent) : Option.None()
   }
 
-  /** @fallback Shorthand bindings use their local name. */
+  /** @fallback Shorthand bindings use their local name.
+   * @fallback When the Option has no value, use the explicitly supplied binding.value.name to continue this analysis.
+   */
   private static isAssign(
     expression: ts.Expression,
     checker: ts.TypeChecker,

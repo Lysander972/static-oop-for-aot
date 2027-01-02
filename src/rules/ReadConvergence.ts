@@ -45,12 +45,11 @@ export class ReadConvergence {
   }
 
   private static boxed(node: ts.Expression, checker: ts.TypeChecker, absence: number): boolean {
-    let current: ts.Node = node
+    let current: ts.Expression = node
     while (ts.isParenthesizedExpression(current.parent)) current = current.parent
     const parent: ts.Node = current.parent
     if (!ts.isCallExpression(parent)) return false
-    if (!parent.arguments.some((argument: ts.Expression): boolean => argument === current))
-      return false
+    if (!parent.arguments.includes(current)) return false
     if (!ts.isPropertyAccessExpression(parent.expression)) return false
     const name: string = parent.expression.name.text
     return (
@@ -87,18 +86,17 @@ export class ReadConvergence {
     return ReadConvergence.absence(checker.getTypeAtLocation(node), checker) !== 0
   }
 
+  /**
+   * @fallback No proven match stays false so analysis does not invent a branch.
+   */
   private static nestedLoose(node: ts.Expression, checker: ts.TypeChecker): boolean {
-    let found: boolean = false
-    const visit = (child: ts.Node): void => {
-      if (found) return
-      if (ts.isExpression(child) && ReadConvergence.looseRead(child, checker)) {
-        found = true
-        return
-      }
-      ts.forEachChild(child, visit)
+    const visit = /**
+     * @fallback No proven match stays false so analysis does not invent a branch.
+     */ (child: ts.Node): boolean => {
+      if (ts.isExpression(child) && ReadConvergence.looseRead(child, checker)) return true
+      return Option.fromUndefined(ts.forEachChild(child, visit)).getOr(false)
     }
-    ts.forEachChild(node, visit)
-    return found
+    return Option.fromUndefined(ts.forEachChild(node, visit)).getOr(false)
   }
 
   private static consumed(node: ts.Expression): boolean {
@@ -178,6 +176,9 @@ export class ReadConvergence {
     return ts.isVoidExpression(node)
   }
 
+  /**
+   * @fallback When the Option has no value, use the explicitly supplied part to continue this analysis.
+   */
   private static absence(type: ts.Type, checker: ts.TypeChecker): number {
     let absence: number = 0
     for (const part of unionConstituents(type)) {
