@@ -339,7 +339,7 @@ export class FlowConditions {
   }
 
   public withArguments<T>(
-    fn: ts.FunctionLikeDeclaration,
+    fn: ts.SignatureDeclaration,
     args: readonly ts.Expression[],
     run: () => T,
   ): T {

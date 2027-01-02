@@ -152,7 +152,9 @@ class Reader {
   `jsdoc/no-undefined-types` requires the type name to resolve in the current file
   and marks that import or local declaration as used.
   JSDoc `import()` and `@import` are rejected.
-  Calls through an interface or abstract method use that signature contract.
+  Direct calls and method references through an interface or abstract class use
+  the static signature contract. Overload resolution selects the contract for
+  the invocation. Storing a reference does not execute it.
   Overrides and implementations may narrow the inherited checked list and must not widen it.
   They may add unchecked exceptions.
   Tuple indexing, array arguments, spread, `for...of` and `forEach` propagate exceptions
@@ -168,7 +170,10 @@ class Reader {
   unless that function catches it. When only a callback parameter signature is
   available, the rule assumes that the callee may invoke the callback.
 - `static-oop/no-redundant-throws` reports repeated types, subclasses already covered
-  by a declared parent, and types that cannot escape the method.
+  by a declared parent, and types that cannot escape the method. An instance
+  method may also reserve a type needed by an override, even when its own
+  default body is quiet. A signature without a body only checks for duplicate
+  or covered tags when determining redundancy.
 - Both rules are enabled by default and disabled in syntax-only mode.
   A typed catch dispatches from specific to general and rethrows the original binding
   in its final `else`.

@@ -26,7 +26,7 @@ export interface TargetDetails {
   readonly test: (this: void, expression: ts.Expression) => Option<boolean>
 }
 export interface CallTarget extends Partial<TargetDetails> {
-  readonly declaration: ts.FunctionLikeDeclaration
+  readonly declaration: ts.SignatureDeclaration
   readonly bindings: Bindings
 }
 
@@ -155,7 +155,7 @@ export class CallTargets {
     return this.program.isSourceFileDefaultLibrary(declaration.getSourceFile())
   }
 
-  private declaredBody(node: ts.Node): Option<ts.ConciseBody> {
+  public declaredBody(node: ts.Node): Option<ts.ConciseBody> {
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return Option.Some(node.body)
     if (
       ts.isFunctionDeclaration(node) ||
@@ -169,7 +169,7 @@ export class CallTargets {
   }
 
   private valueParameters(
-    declaration: ts.FunctionLikeDeclaration,
+    declaration: ts.SignatureDeclaration,
   ): readonly ts.ParameterDeclaration[] {
     return declaration.parameters.filter(
       (parameter: ts.ParameterDeclaration): boolean =>
@@ -238,6 +238,28 @@ export class CallTargets {
     )
       return Option.Some(node)
     return Option.None()
+  }
+
+  // A method reference keeps the signature of its static receiver, even when
+  // passed as a callback. Library callbacks are analyzed by their operations.
+  public methodSignature(node: ts.Node): boolean {
+    return (
+      (ts.isMethodSignature(node) ||
+        (ts.isMethodDeclaration(node) &&
+          ts.isClassLike(node.parent) &&
+          Option.fromUndefined(node.body).isNone())) &&
+      !this.isLibraryDeclaration(node)
+    )
+  }
+
+  private methodReferences(type: ts.Type, bindings: Bindings): CallTarget[] {
+    const targets: CallTarget[] = []
+    for (const signature of type.getNonNullableType().getCallSignatures()) {
+      const declared: Option<ts.Node> = Option.fromUndefined(signature.declaration)
+      if (declared.isSome() && ts.isFunctionLike(declared.value) && this.methodSignature(declared.value))
+        targets.push({ declaration: declared.value, bindings })
+    }
+    return targets
   }
 
   private implementationOf(node: ts.Node): Option<ts.FunctionLikeDeclaration> {
@@ -857,7 +879,7 @@ export class CallTargets {
     // An array iterator observes appended entries. Stop re-evaluating an unbounded
     // append once it can only repeat targets already visited.
     const initial: number = slots.length
-    const processed: Set<ts.FunctionLikeDeclaration> = new Set()
+    const processed: Set<ts.SignatureDeclaration> = new Set()
     for (let i: number = 0; i < slots.length; i += 1) {
       const group: CallTarget[] = Expression.item(slots, i).getOr([])
       if (
@@ -1287,7 +1309,7 @@ export class CallTargets {
     }
     const results: Sequence[] = []
     for (const target of this.resolve(access, bindings, nested)) {
-      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      const body: Option<ts.ConciseBody> = this.declaredBody(target.declaration)
       if (body.isNone()) continue
       const scope: Bindings = this.bind(target, list.arguments, bindings, nested)
       this.atInvocation(body.value, list, (): void =>
@@ -1403,7 +1425,7 @@ export class CallTargets {
             }),
           )
     for (const target of this.resolve(callback, bindings, new Set(seen))) {
-      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      const body: Option<ts.ConciseBody> = this.declaredBody(target.declaration)
       if (body.isNone()) continue
       const parameters: readonly ts.ParameterDeclaration[] = this.valueParameters(
         target.declaration,
@@ -2055,7 +2077,7 @@ export class CallTargets {
       )
       const parameter: Option<ts.ParameterDeclaration> = Option.fromUndefined(parameters[0])
       const index: Option<ts.ParameterDeclaration> = Option.fromUndefined(parameters[1])
-      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      const body: Option<ts.ConciseBody> = this.declaredBody(target.declaration)
       const last: Option<ts.Node> =
         body.isSome() && ts.isBlock(body.value)
           ? Expression.last(body.value.statements)
@@ -2235,6 +2257,8 @@ export class CallTargets {
       }
     }
     if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value)) {
+      const signatures: CallTarget[] = this.methodReferences(this.checker.getTypeAtLocation(value), bindings)
+      if (signatures.length !== 0) return signatures
       const results: CallTarget[] = this.memberTargets(
         value,
         value.expression,
@@ -2294,6 +2318,8 @@ export class CallTargets {
                   bindings,
                   seen,
                 )
+              const contracts: CallTarget[] = this.methodReferences(this.checker.getTypeAtLocation(declaration), bindings)
+              if (contracts.length !== 0) return contracts
               const members: readonly ts.Declaration[] = this.signatures.declarations(
                 Expression.property(this.checker.getTypeAtLocation(receiver), key.value),
               )
@@ -2459,7 +2485,7 @@ export class CallTargets {
       )
     const results: CallTarget[] = []
     for (const target of this.resolve(value.expression, bindings, seen)) {
-      const body: Option<ts.ConciseBody> = Option.fromUndefined(target.declaration.body)
+      const body: Option<ts.ConciseBody> = this.declaredBody(target.declaration)
       if (body.isNone()) continue
       const captured: Bindings = this.bind(target, value.arguments, bindings, seen)
       const returned: readonly CallTarget[] = this.atInvocation(

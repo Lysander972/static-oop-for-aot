@@ -2,6 +2,13 @@ import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
 import { Expression } from './Expression.js'
 
+export interface MethodAssignment {
+  readonly site: ts.Node
+  readonly contract: ts.Type
+  readonly method: ts.MethodDeclaration
+  readonly name: string
+}
+
 /** Index implementations by their contract declarations, never by member spelling alone. */
 export class SignatureImplementations {
   private readonly program: ts.Program
@@ -15,6 +22,7 @@ export class SignatureImplementations {
     ts.BinaryExpression[]
   >()
   private indexed: boolean = false
+  private readonly assignments: Map<ts.SourceFile, MethodAssignment[]> = new Map()
 
   public constructor(program: ts.Program) {
     this.program = program
@@ -38,15 +46,30 @@ export class SignatureImplementations {
 
   /** @fallback Synthetic properties without declarations have no signatures to link.
    * @fallback Synthetic members without declarations have no implementations to link. */
-  private record(contract: ts.Type, concrete: ts.Type): void {
+  private record(contract: ts.Type, concrete: ts.Type, site: ts.Node): void {
     if (contract === concrete) return
     for (const parent of contract.isUnionOrIntersection() ? contract.types : [contract]) {
       for (const property of parent.getProperties()) {
         const member: Option<ts.Symbol> = Option.fromUndefined(concrete.getProperty(property.name))
         if (member.isNone() || member.value === property) continue
+        const implementations: readonly ts.Declaration[] = Expression.declarations(member.value).getOr([])
         for (const signature of Expression.declarations(property).getOr([]))
-          for (const implementation of Expression.declarations(member.value).getOr([]))
+          for (const implementation of implementations)
             this.link(signature, implementation)
+        if (!parent.isClassOrInterface()) continue
+        for (const method of implementations) {
+          if (!ts.isMethodDeclaration(method) || !ts.isClassLike(method.parent)) continue
+          if (implementations.length > 1 && Option.fromUndefined(method.body).isSome()) continue
+          // Own overrides are checked where they are declared. An inherited
+          // implementation first acquires the new interface obligation here.
+          if (ts.isExpressionWithTypeArguments(site)) {
+            if (method.parent === site.parent.parent) continue
+          } else if (this.hasBase(concrete, parent)) continue
+          const file: ts.SourceFile = site.getSourceFile()
+          const entries: MethodAssignment[] = Expression.lookup(this.assignments, file).getOr([])
+          entries.push({ site, contract: parent, method, name: property.name })
+          this.assignments.set(file, entries)
+        }
       }
       for (const signature of parent.getCallSignatures()) {
         const contractDeclaration: Option<ts.Declaration> = Option.fromUndefined(
@@ -67,6 +90,30 @@ export class SignatureImplementations {
           if (base.isSome()) this.link(base.value, owner.value)
         }
     }
+  }
+
+  private hasBase(type: ts.Type, base: ts.Type): boolean {
+    if (type === base) return true
+    const pending: Set<ts.Type> = new Set([type])
+    for (const current of pending) {
+      const owners: readonly ts.Declaration[] = Expression.typeSymbol(current)
+        .flatMap(Expression.declarations).getOr([])
+      for (const owner of owners) {
+        if (!ts.isClassLike(owner) && !ts.isInterfaceDeclaration(owner)) continue
+        for (const clause of Option.fromUndefined<readonly ts.HeritageClause[]>(owner.heritageClauses).getOr([]))
+          for (const heritage of clause.types) {
+            const parent: ts.Type = this.checker.getTypeAtLocation(heritage)
+            if (parent === base) return true
+            pending.add(parent)
+          }
+      }
+    }
+    return false
+  }
+
+  public methodAssignments(source: ts.SourceFile): readonly MethodAssignment[] {
+    if (!this.indexed) this.index()
+    return Expression.lookup(this.assignments, source).getOr([])
   }
 
   private index(): void {
@@ -97,7 +144,7 @@ export class SignatureImplementations {
         for (const clause of Option.fromUndefined<readonly ts.HeritageClause[]>(
           node.heritageClauses,
         ).getOr([]))
-          for (const base of clause.types) this.record(checker.getTypeAtLocation(base), type)
+          for (const base of clause.types) this.record(checker.getTypeAtLocation(base), type, base)
       }
       if (
         ts.isObjectLiteralExpression(node) ||
@@ -115,7 +162,7 @@ export class SignatureImplementations {
           context.isSome() &&
           (context.value.flags & (ts.TypeFlags.Object | ts.TypeFlags.UnionOrIntersection)) !== 0
         )
-          this.record(context.value, checker.getTypeAtLocation(node))
+          this.record(context.value, checker.getTypeAtLocation(node), node)
       }
       ts.forEachChild(node, visit)
     }

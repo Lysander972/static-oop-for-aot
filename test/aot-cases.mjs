@@ -15,22 +15,7 @@ export function verify(cases, rule, definitions, dependency, sharedDispatch = tr
     if (reject) expected.add(name)
   }
   const text = [...lines, '}'].join('\n')
-  const options = {module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2023,
-    lib: ['lib.es2024.d.ts'],
-    strict: true, noUncheckedIndexedAccess: true, exactOptionalPropertyTypes: true, types: [], noEmit: true}
-  const host = ts.createCompilerHost(options)
-  const load = host.getSourceFile
-  const source = ts.createSourceFile(file, text, options.target, true)
-  const module = resolve('test/aot-sources.ts')
-  const exists=host.fileExists
-  if(dependency)host.fileExists=name=>resolve(name)===module||exists(name)
-  host.getSourceFile = (name,...args) => resolve(name) === file ? source :
-    dependency&&resolve(name)===module?ts.createSourceFile(name,dependency.join('\n'),options.target,true):load(name,...args)
-  const program = ts.createProgram(dependency?[file,module]:[file], options, host)
-  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d =>
-    [d.file && names.get(d.file.getLineAndCharacterOfPosition(d.start).line+1), d.code, d.messageText]),[])
-  const messages = new Linter().verify(text, staticOop({rules:'all',parserOptions:{programs:[program]}}),file)
-  assert.deepEqual(messages.filter(m=>m.fatal),[])
+  const {program, messages, source} = verifySource(text, dependency, names)
   const diagnostics = messages.filter(m=>m.ruleId === rule)
   const found = new Set(diagnostics.map(m=>names.get(m.line) ?? 'outside '+m.line))
   if (unique) assert.equal(diagnostics.length,found.size,rule+' duplicate reports')
@@ -54,6 +39,26 @@ export function verify(cases, rule, definitions, dependency, sharedDispatch = tr
   console.log(rule, cases.length, 'cases,', expected.size, 'expected diagnostics,', missing.length, 'missed,', unexpected.length, 'unexpected')
   assert.deepEqual({missing,unexpected},{missing:[],unexpected:[]},rule+' missed '+missing.join(', ')+' unexpected '+unexpected.join(', '))
   return diagnostics
+}
+
+export function verifySource(text, dependency, names = new Map()) {
+  const options = {module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2023,
+    lib: ['lib.es2024.d.ts'],
+    strict: true, noUncheckedIndexedAccess: true, exactOptionalPropertyTypes: true, types: [], noEmit: true}
+  const host = ts.createCompilerHost(options)
+  const load = host.getSourceFile
+  const source = ts.createSourceFile(file, text, options.target, true)
+  const module = resolve('test/aot-sources.ts')
+  const exists=host.fileExists
+  if(dependency)host.fileExists=name=>resolve(name)===module||exists(name)
+  host.getSourceFile = (name,...args) => resolve(name) === file ? source :
+    dependency&&resolve(name)===module?ts.createSourceFile(name,dependency.join('\n'),options.target,true):load(name,...args)
+  const program = ts.createProgram(dependency?[file,module]:[file], options, host)
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d =>
+    [d.file && names.get(d.file.getLineAndCharacterOfPosition(d.start).line+1), d.code, d.messageText]),[])
+  const messages = new Linter().verify(text, staticOop({rules:'all',parserOptions:{programs:[program]}}),file)
+  assert.deepEqual(messages.filter(m=>m.fatal),[])
+  return {program, messages, source}
 }
 
 // Execute only the closed, generated test bodies with deterministic values.
