@@ -103,45 +103,31 @@ export class ArrayEdit {
     state: MutableSlots<T>,
     read: (input: ts.Expression) => T,
   ): boolean {
-    if (method === 'reverse') state.reverse()
-    else if (method === 'fill') {
-      const fill: Option<ts.Expression> = Option.fromUndefined(args[0])
+    if (method === 'reverse') {
+      state.reverse()
+      return true
+    }
+    if (method !== 'fill' && method !== 'copyWithin') return false
+    const offsets: number[] = []
+    for (const arg of method === 'fill' ? args.slice(1) : args) {
+      const offset: Option<number> = Expression.number(arg, checker)
+      if (offset.isNone()) return false
+      offsets.push(offset.value)
+    }
+    const first: Option<number> = Expression.item(offsets, 0)
+    const second: Option<number> = Expression.item(offsets, 1)
+    if (method === 'fill') {
+      const fill: Option<ts.Expression> = Expression.item(args, 0)
       if (fill.isNone()) return false
-      const bounds: Option<number>[] = args
-        .slice(1)
-        .map((arg: ts.Expression): Option<number> => Expression.number(arg, checker))
-      if (bounds.some((n: Option<number>): boolean => n.isNone())) return false
-      const first: Option<number> = Expression.item(bounds, 0).flatMap(
-        (n: Option<number>): Option<number> => n,
-      )
-      const last: Option<number> = Expression.item(bounds, 1).flatMap(
-        (n: Option<number>): Option<number> => n,
-      )
       if (first.isNone()) state.fill(read(fill.value))
-      else if (last.isNone()) state.fill(read(fill.value), first.value)
-      else state.fill(read(fill.value), first.value, last.value)
-    } else if (method === 'copyWithin') {
-      const offsets: Option<number>[] = args.map(
-        (arg: ts.Expression): Option<number> => Expression.number(arg, checker),
-      )
-      const start: Option<number> = Expression.item(offsets, 1).flatMap(
-        (n: Option<number>): Option<number> => n,
-      )
-      const target: Option<number> = Expression.item(offsets, 0).flatMap(
-        (n: Option<number>): Option<number> => n,
-      )
-      if (
-        target.isNone() ||
-        start.isNone() ||
-        offsets.some((n: Option<number>): boolean => n.isNone())
-      )
-        return false
-      const end: Option<number> = Expression.item(offsets, 2).flatMap(
-        (n: Option<number>): Option<number> => n,
-      )
-      if (end.isNone()) state.copyWithin(target.value, start.value)
-      else state.copyWithin(target.value, start.value, end.value)
-    } else return false
+      else if (second.isNone()) state.fill(read(fill.value), first.value)
+      else state.fill(read(fill.value), first.value, second.value)
+    } else {
+      if (first.isNone() || second.isNone()) return false
+      const end: Option<number> = Expression.item(offsets, 2)
+      if (end.isNone()) state.copyWithin(first.value, second.value)
+      else state.copyWithin(first.value, second.value, end.value)
+    }
     return true
   }
 

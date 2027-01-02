@@ -1,6 +1,7 @@
 import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
 import { Expression } from '../analysis/Expression.js'
+import { OptionFlow, OptionState } from '../analysis/OptionFlow.js'
 import { TypeInformation } from '../analysis/TypeInformation.js'
 
 interface Finding {
@@ -16,6 +17,7 @@ enum Presence {
 
 export class FieldPresence {
   private readonly checker: ts.TypeChecker
+  private readonly options: OptionFlow
   private readonly nullable: Map<ts.SourceFile, Finding[]> = new Map()
   private readonly boxed: Map<ts.SourceFile, Finding[]> = new Map()
   private readonly writes: Map<ts.Declaration, Presence> = new Map()
@@ -23,6 +25,7 @@ export class FieldPresence {
 
   private constructor(checker: ts.TypeChecker) {
     this.checker = checker
+    this.options = new OptionFlow(checker)
   }
 
   /**
@@ -200,7 +203,7 @@ export class FieldPresence {
     const context: Option<ts.Type> = Option.fromUndefined(this.checker.getContextualType(call))
     if (context.isNone() || !context.value.isUnion()) return
     for (const part of context.value.types) {
-      if (!this.variant(part, 'Some')) continue
+      if (this.options.variant(part) !== OptionState.Some) continue
       const payload: Option<ts.Symbol> = Option.fromUndefined(part.getProperty('value'))
       if (payload.isSome()) this.literal(argument.value, this.checker.getTypeOfSymbolAtLocation(payload.value, call))
     }
@@ -291,83 +294,9 @@ export class FieldPresence {
       (part.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0)) {
       const input: ts.Type = projected.isSome() ? projected.value : this.checker.getTypeAtLocation(Expression.memberExpression(value))
       this.writes.set(field, TypeInformation.isNonNull(input, this.checker) ? Presence.Nullable : Presence.Missing)
-    } else if (type.types.some((part: ts.Type): boolean => this.variant(part, 'None'))) {
-      const present: boolean = projected.isSome() ? this.variant(projected.value, 'Some') : this.present(value)
-      this.writes.set(field, present ? Presence.Boxed : Presence.Missing)
-    }
-  }
-
-  private variant(type: ts.Type, name: string): boolean {
-    const symbol: Option<ts.Symbol> = Option.fromUndefined(type.getSymbol())
-    return (
-      symbol.isSome() &&
-      symbol.value.name === name &&
-      Expression.declarations(symbol.value).mapOr(
-        false,
-        (declarations: readonly ts.Declaration[]): boolean =>
-          declarations.some((node: ts.Node): boolean => this.owns(node)),
-      )
-    )
-  }
-
-  private owns(node: ts.Node): boolean {
-    return node
-      .getSourceFile()
-      .fileName.replaceAll('\\', '/')
-      .endsWith('/@bloodyowl/boxed/dist/src/OptionResult.d.ts')
-  }
-
-  private present(expression: ts.Expression): boolean {
-    const value: ts.Expression = Expression.memberExpression(expression)
-    if (ts.isConditionalExpression(value))
-      return this.present(value.whenTrue) && this.present(value.whenFalse)
-    const type: ts.Type = this.checker.getTypeAtLocation(value)
-    if (this.variant(type, 'Some')) return true
-    if (ts.isIdentifier(value)) {
-      const initial: ts.Expression = Expression.constant(value, this.checker)
-      return !ts.isIdentifier(initial) && this.present(initial)
-    }
-    return ts.isCallExpression(value) && this.constructsSome(value)
-  }
-
-  private constructsSome(value: ts.CallExpression): boolean {
-    const signature: Option<NonNullable<ts.Signature['declaration']>> =
-      Expression.signatureDeclaration(value, this.checker)
-    if (signature.isNone() || !this.owns(signature.value)) return false
-    const owner: ts.Node = signature.value.parent
-    if (
-      (!ts.isVariableDeclaration(owner) && !ts.isPropertyDeclaration(owner)) ||
-      !ts.isIdentifier(owner.name)
-    )
-      return false
-    if (owner.name.text === 'Some') return true
-    const argument: Option<ts.Expression> = Option.fromUndefined(value.arguments[0])
-    if (argument.isNone()) return false
-    const input: ts.Type = Expression.constraint(
-      this.checker.getTypeAtLocation(Expression.memberExpression(argument.value)), this.checker,
-    )
-    if (
-      (input.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) !==
-      0
-    )
-      return false
-    const nullPossible: boolean = this.checker.isTypeAssignableTo(
-      this.checker.getNullType(),
-      input,
-    )
-    const undefinedPossible: boolean = this.checker.isTypeAssignableTo(
-      this.checker.getUndefinedType(),
-      input,
-    )
-    switch (owner.name.text) {
-      case 'fromNullable':
-        return !nullPossible && !undefinedPossible
-      case 'fromUndefined':
-        return !undefinedPossible
-      case 'fromNull':
-        return !nullPossible
-      default:
-        return false
+    } else if (type.types.some((part: ts.Type): boolean => this.options.variant(part) === OptionState.None)) {
+      const state: OptionState = projected.isSome() ? this.options.variant(projected.value) : this.options.state(value)
+      this.writes.set(field, state === OptionState.Some ? Presence.Boxed : Presence.Missing)
     }
   }
 }

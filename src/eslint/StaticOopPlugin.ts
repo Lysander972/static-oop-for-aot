@@ -6,7 +6,9 @@ import { AccessRules } from '../rules/AccessRules.js'
 import { ReadConvergence } from '../rules/ReadConvergence.js'
 import { CheckedExceptionRules } from '../rules/CheckedExceptionRules.js'
 import { FallbackRule } from '../rules/FallbackRule.js'
+import { OptionFlow } from '../analysis/OptionFlow.js'
 import { FieldPresence } from '../rules/FieldPresence.js'
+import { NestedOption } from '../rules/NestedOption.js'
 import { NullComparison } from '../rules/NullComparison.js'
 import { BooleanOperands } from '../rules/BooleanOperands.js'
 import {
@@ -91,7 +93,9 @@ export interface PluginRules {
   readonly 'read-convergence': Rule.RuleModule
   readonly 'checked-exceptions': Rule.RuleModule
   readonly 'no-redundant-throws': Rule.RuleModule
+  readonly 'no-nested-option': Rule.RuleModule
   readonly 'no-redundant-option': Rule.RuleModule
+  readonly 'no-redundant-option-check': Rule.RuleModule
   readonly 'no-redundant-nullable': Rule.RuleModule
   readonly 'no-redundant-null-check': Rule.RuleModule
   readonly 'boolean-operands': Rule.RuleModule
@@ -386,9 +390,30 @@ export class StaticOopPlugin {
           false,
         ),
         'no-redundant-throws': exceptionRule('Reject unnecessary @throws declarations.', true),
+        'no-nested-option': StaticOopPlugin.sourceRule(
+          'Reject adjacent Option layers in declared and inferred types.',
+          (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+            NestedOption.check(StaticOopPlugin.typed(context), source, report)
+          },
+        ),
         'no-redundant-option': presenceRule(
           'Reject Option wrappers with only present writes.',
           true,
+        ),
+        'no-redundant-option-check': StaticOopPlugin.sourceRule(
+          'Reject Option checks whose outcome is already known.',
+          (source: ts.SourceFile, report: Report, context: Rule.RuleContext): void => {
+            const flow: OptionFlow = new OptionFlow(StaticOopPlugin.typed(context).getTypeChecker())
+            const visit = (node: ts.Node): void => {
+              const result: Option<boolean> = flow.test(node)
+              if (result.isSome()) {
+                const position: ts.Node = ts.isCaseClause(node) ? node.expression : node
+                report(position.getStart(source), '当前 Option 判空结果恒为 ' + String(result.value) + '，请移除冗余判断。')
+              }
+              ts.forEachChild(node, visit)
+            }
+            visit(source)
+          },
         ),
         'no-redundant-nullable': presenceRule(
           'Reject nullable declarations with only non-null writes.',

@@ -153,6 +153,8 @@ export class Update {
 
 任何表达式的推断类型含 `null` 或 `undefined` 且该值被消费时，必须在该表达式处立即收敛。消费者包括赋值右侧、常量或变量绑定、实参、返回值、成员接收者，以及其它把该值继续交给后续运算的位置。合法出口是立刻包进 `Option.fromUndefined` 或 `Option.fromNullable`，类型已被证明不含空值，或调用返回确定类型的失败读取。禁止把可空推断直接绑定、返回、传参，也禁止用 `?.`、`??`、非空断言或与 `undefined` 比较来消化缺项。`Option.fromUndefined(xs[0]?.id)` 不够：`xs[0]` 本身已有消费者，必须先装箱。没有消费者的读取不要求装箱：表达式语句里的读取，以及 `=` 左侧的写入目标。`undefined`/`null` 字面量和 `void` 表达式不在本规则内。`for...of` 不在本规则内。装箱后的 `Option` 用 `isSome`、`match`、`tapSome` 或 `getOr` 消费。报告落在最内层尚未收敛的可空源头。
 
+对 `Option` 的判断使用 TypeScript 在该表达式处推断的类型。比如 `if (item.isNone()) return` 之后可直接取 `item.value` 或调用 `item.get()`，再调用 `item.isSome()` 恒真，调用 `item.isNone()` 恒假。短路右侧、分支合流、循环出口、字段写入和闭包捕获遵循同一套收窄规则。重新赋入可能缺值的结果后可以再次判断。直接构造或经常量保存的 `Some`、`None` 也可确定结果。
+
 `Option.fromUndefined` 只处理以 `undefined` 表示的缺值。输入含 `null` 时用 `Option.fromNullable`，包括同时含 `null` 和 `undefined` 的联合。可空判定也检查类型参数及泛型索引访问的约束。
 
 ## 箭头函数捕获
@@ -176,7 +178,9 @@ export class Update {
 | `no-redundant-throws` | 仅声明可能逸出的受检或非受检类型 | 重复类型、已由父类覆盖的子类、已处理或不会逸出的类型 |
 | `catch-dispatch` | 绑定为 `unknown`，类型分派从具体到一般，末尾 `else` 原样重抛。分支可以是受检异常、非受检异常或 `TypeError` | 错误的绑定类型、非类型分派、丢失原异常。分支顺序和受检类型覆盖由异常检查共同验证 |
 | `require-fallback-reason` | 每个 `??`、`??=` 和 `getOr(...)` 在所属函数或方法声明上逐处说明 `@fallback` 理由 | 任一空值默认运算或 `getOr` 调用缺少登记、理由为空，或借用外层函数的登记 |
+| `no-nested-option` | 单层 `Option<T>`，或用 `flatMap` 串联返回 `Option` 的操作。集合或具名对象隔开的不同层级可以各自缺值 | 显式声明或推断出连续的 `Option<Option<T>>`，包括 `Option.Some(option)` 和 `option.map(fn)` 中 `fn` 返回 `Option` 的情况 |
 | `no-redundant-option` | 变量或字段可能写入 `None` | 变量或字段的所有赋值都保证为 `Some`，必须移除 `Option` 包装 |
+| `no-redundant-option-check` | 当前位置仍可能是 `Some` 或 `None`，可以用 `isSome()`、`isNone()` 或 `tag` 区分 | 类型已收窄到单一分支，或构造结果已确定，仍做恒真或恒假的判空 |
 | `no-redundant-nullable` | 存在可能缺值的赋值路径 | 变量或字段的所有赋值都非空，必须移除多余的 `null`、`undefined` 或字段 `?` 标注 |
 | `no-redundant-null-check` | 比较结果仍有两种可能，如用 `typeof x === 'object'` 区分数组和 `undefined` | 非空值与 `null` 或 `undefined` 的相等、不等或大小比较。按当前位置的类型，`typeof` 与类型名的 `==`、`===`、`!=`、`!==` 比较恒真或恒假也报错。支持左右互换、`switch` 分支和 `Object.is` |
 | `boolean-operands` | `!`、`&&`、`||`、`&&=`、`||=`、条件语句和三元条件都使用布尔值 | 非布尔值进入上述运算或条件，包括用真值判断做判空 |

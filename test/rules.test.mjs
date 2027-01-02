@@ -340,6 +340,248 @@ function compileChecked(source, file = fileName) {
   return ts.createProgram([file], settings, host)
 }
 
+// § marks a test that must be true, ¤ a test that must be false.
+function checkOptionFlow(cases) {
+  const lines = ["import { Option as O } from 'static-oop-for-aot'", ...cases]
+  const source = lines.join('\n').replace(/[§¤]/g, '')
+  const project = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(project).map(d => d.messageText), [])
+  const parserOptions = {programs: [project]}
+  const verify = rules => linter.verify(source, staticOop({parserOptions, rules}), fileName)
+  const result = verify('all')
+  assert.deepEqual(result.filter(d => d.fatal), [])
+  const expected = lines.flatMap((line, index) => [...line.matchAll(/[§¤]/g)].map((mark, i) =>
+    [index + 1, mark.index + 1 - i, 2, mark[0] === '§']))
+  assert.deepEqual(select('no-redundant-option-check', result).map(d =>
+    [d.line, d.column, d.severity, d.message.includes('true')]), expected)
+  return verify
+}
+
+test('nested Option and repeated checks are independent typed errors', () => {
+  const source = [
+    "import { Option } from 'static-oop-for-aot'",
+    'function f(x: Option<number>) {',
+    '  if (x.isNone()) return',
+    '  x.isSome()',
+    '  return Option.Some(x)',
+    '}',
+  ].join('\n')
+  const parserOptions = {programs: [compileChecked(source)]}
+  const verify = rules => linter.verify(source, staticOop({parserOptions, rules}), fileName)
+  const ids = ['no-nested-option', 'no-redundant-option-check']
+  const defaults = verify()
+  for (const [index, id] of ids.entries()) {
+    assert.deepEqual(select(id, defaults).map(d => [d.line, d.severity]), [[5 - index, 2]])
+    const disabled = verify({['static-oop/' + id]: false})
+    assert.deepEqual(select(id, disabled), [])
+    assert.deepEqual(select(ids[1 - index], disabled), select(ids[1 - index], defaults))
+    assert.deepEqual(select(id, lint(source, {rules: 'all'})), [])
+  }
+})
+
+test('Option guards narrow both branches, early exits, short circuits and aliases', () => {
+  checkOptionFlow([
+    'function branch<T>(x: O<T>, other: O<T>, flag: boolean) {',
+    '  if (x.isSome()) { §x.isSome(); ¤x.isNone(); x.get(); other.isNone() }',
+    '  else { ¤x.isSome(); §x.isNone() }',
+    '  x.isSome(); x.isNone()',
+    '  if (flag && x.isNone()) return',
+    '  x.isSome()',
+    '  if (!x.isSome() || flag) return',
+    '  §(x).isSome(); ¤x["isNone"](); return x.value',
+    '}',
+    'function logic(x: O<number>) {',
+    '  x.isSome() && ¤x.isNone()',
+    '  x.isNone() || §x.isSome()',
+    '  !x.isSome() && §x.isNone()',
+    '  x.isSome() ? §x.isSome() : ¤x.isSome()',
+    '  const ok = !x.isNone()',
+    '  if (!ok) throw new Error()',
+    '  const copy = x',
+    '  return §copy.isSome() && ¤x.isNone()',
+    '}',
+    'function alias(x: O<string>) {',
+    '  const {tag} = x',
+    '  if (tag === "Some") return ¤x.isNone()',
+    '  return §x.isNone()',
+    '}',
+    'function generic<T extends O<number>>(x: T) {',
+    '  if (x.isNone()) return ¤x.isSome()',
+    '  return §x.isSome()',
+    '}',
+    'function child(x: O<{child: O<number>}>) {',
+    '  if (x.isNone()) return',
+    '  if (x.value.child.isSome()) { §x.isSome(); ¤x.value.child.isNone(); x.value.child.get() }',
+    '}',
+    'function tags(x: O<number>) {',
+    '  switch (x.tag) {',
+    '    case "Some": return §x.isSome() && §"Some" === x.tag',
+    '    default: return ¤x.isSome() || ¤x["tag"] !== "None"',
+    '  }',
+    '}',
+    'function compare(x: O<number>) {',
+    '  if (x.tag !== "Some") return ¤Object.is(x.tag, "Some")',
+    '  switch (x.tag) { case §"Some": return x.get() }',
+    '}',
+  ])
+})
+
+test('Option narrowing follows live paths, assignment, receiver identity and capture', () => {
+  checkOptionFlow([
+    'interface Row { item: O<number> }',
+    'declare function next(): O<number>',
+    'function update(x: O<number>, y: O<number>, flag: boolean) {',
+    '  if (x.isNone()) return',
+    '  const saved = x',
+    '  if (flag) x = y',
+    '  x.isSome(); §saved.isSome()',
+    '  if (y.isSome()) x = y; else x = saved',
+    '  ¤x.isNone()',
+    '  x = next(); x.isSome()',
+    '  if (x.isSome()) return',
+    '  §x.isNone()',
+    '}',
+    'function members(a: Row, b: Row, index: number, rows: Row[]) {',
+    '  if (a.item.isSome()) {',
+    '    §a["item"].isSome(); b.item.isSome()',
+    '    a.item = next(); a.item.isNone()',
+    '  }',
+    '  if (a.item.isNone()) { a = b; a.item.isSome() }',
+    '  if (rows[index].item.isSome()) { index = 1; rows[index].item.isNone() }',
+    '  if (next().isSome()) next().isNone()',
+    '}',
+    'function capture(x: O<number>, a: Row) {',
+    '  if (x.isNone() || a.item.isNone()) return',
+    '  const f = () => x.isNone() || a.item.isNone()',
+    '  { const x = next(); x.isNone() }',
+    '  x = next(); return f',
+    '}',
+    'function stable(x: O<number>) {',
+    '  if (x.isNone()) return',
+    '  return () => §x.isSome()',
+    '}',
+    'function loops(x: O<number>, items: O<number>[], flag: boolean) {',
+    '  for (const item of items) { if (item.isNone()) continue; §item.isSome() }',
+    '  while (x.isNone()) { §x.isNone(); x = next() }',
+    '  ¤x.isNone()',
+    '  x = next()',
+    '  while (x.isNone()) { if (flag) break; x = next() }',
+    '  x.isNone()',
+    '}',
+    'function exits(x: O<number>, flag: boolean) {',
+    '  if (flag) { if (x.isNone()) return } else if (!x.isSome()) throw new Error()',
+    '  try { §x.isSome() } finally { x = next() }',
+    '  x.isNone()',
+    '}',
+  ])
+})
+
+test('Option factories distinguish missing sentinels, mixed inputs and unrelated methods', () => {
+  const verify = checkOptionFlow([
+    'interface Some { readonly tag: "Some"; isSome(): boolean; isNone(): boolean }',
+    'function fake(x: Some, dynamic: any) {',
+    '  if (x.isSome()) { x.isNone(); return x.tag === "Some" }',
+    '  dynamic.isNone()',
+    '  O.P.Some(1).tag === "Some"',
+    '}',
+    'function generic<T, K extends keyof T>(a: T | null, b: T | undefined, c: T[K]) {',
+    '  O.fromUndefined(a).isSome(); O.fromNull(b).isNone(); O.fromNullable(c).isSome()',
+    '}',
+    'function optional(x: O<number> | undefined) {',
+    '  if (x?.isNone()) return §x.isNone()',
+    '  return x?.isSome()',
+    '}',
+    'function indexed(x: O<number>, key: "isSome" | "isNone") {',
+    '  if (x.isNone()) return',
+    '  x[key]()',
+    '  const fixed = "isSome"; return §x[fixed]()',
+    '}',
+    'function constrained<T extends string, U extends { id: number }>(s: T, n: U["id"]) {',
+    '  §O.fromNullable(s).isSome(); ¤O.fromUndefined(n).isNone()',
+    '}',
+    'function indirect(x: O<number>, y: O<number>, flag: boolean) {',
+    '  if (x.isNone() || y.isSome()) return',
+    '  const mixed = flag ? x : y',
+    '  mixed.isSome(); §x.isSome(); §y.isNone()',
+    '}',
+    'function factories<T>(x: T, n: number | null | undefined, flag: boolean) {',
+    '  const full: O<number> = O.Some(0)',
+    '  const empty = O.None<number>()',
+    '  §full.isSome(); ¤empty.isSome(); §O.Some(null).isSome()',
+    '  §O.fromNullable(null).isNone(); §O.fromUndefined(null).isSome()',
+    '  ¤O.fromNull(undefined).isNone(); §O.fromUndefined(undefined).isNone()',
+    '  ¤O.fromNull(null).isSome(); ¤O.fromNullable(0).isNone()',
+    '  O.fromNullable(x).isNone(); O.fromNullable(n).isSome()',
+    '  if (n != null) §O.fromNullable(n).isSome()',
+    '  else §O.fromNullable(n).isNone()',
+    '  const either = flag ? full : empty; either.isSome()',
+    '  const same = flag ? O.None() : empty; §same.isNone()',
+    '  O.fromPredicate(0, () => flag).isSome()',
+    '}',
+  ])
+  const rule = 'no-redundant-option-check'
+  assert.ok(select(rule, verify()).length > 0)
+  const off = verify({'static-oop/no-redundant-option-check': false})
+  assert.deepEqual(select(rule, off), [])
+  assert.ok(select('no-redundant-option', off).length > 0)
+  assert.ok(select(rule, verify({'static-oop/no-redundant-option': false})).length > 0)
+})
+
+test('Option flow agrees with TypeScript nullable flow at corresponding reads', () => {
+  const bodies = [
+    'if (present) probe',
+    'if (absent) probe',
+    'if (absent) return; probe',
+    'if (!present) throw new Error(); probe',
+    'if (absent) stop(); probe',
+    'if (flag && absent) return; probe',
+    'if (flag || absent) return; probe',
+    'if (flag) { if (absent) return } else { if (!present) return } probe',
+    'const ok = present; if (ok) probe',
+    'let ok = present; if (ok) probe',
+    'if (present) { if (flag) x = y; probe }',
+    'if (present) { [x] = [y]; probe }',
+    'if (present) { const read = () => probe; return read }',
+    'if (present) { const read = () => probe; x = y; return read }',
+    'while (absent) { x = y } probe',
+    'while (absent) { if (flag) break; x = y } probe',
+    'do { x = y } while (present); probe',
+    'for (;;) { if (absent) continue; probe; break }',
+    'try { if (absent) return } finally { probe }',
+    'try { if (absent) return } catch { return } probe',
+    'return present && probe',
+    'return present || probe',
+    'return absent ? flag : probe',
+  ]
+  const lines = ["import { Option } from 'static-oop-for-aot'", 'declare function stop(): never']
+  for (const [i, body] of bodies.entries()) {
+    for (const boxed of [false, true]) {
+      const type = boxed ? 'Option<number>' : 'number | undefined'
+      const code = body.replaceAll('present', boxed ? 'x.isSome()' : '(x !== undefined)')
+        .replaceAll('absent', boxed ? 'x.isNone()' : '(x === undefined)')
+        .replace('probe', boxed ? 'x.isSome()' : 'Boolean(x)')
+      lines.push(`function f${i}_${boxed}(x: ${type}, y: ${type}, flag: boolean) { ${code} }`)
+    }
+  }
+  const source = lines.join('\n')
+  const project = compileChecked(source)
+  assert.deepEqual(ts.getPreEmitDiagnostics(project).map(d => d.messageText), [])
+  const checker = project.getTypeChecker()
+  const expected = []
+  const visit = node => {
+    if (ts.isCallExpression(node) && node.expression.getText() === 'Boolean') {
+      const type = checker.getTypeAtLocation(node.arguments[0])
+      const line = node.getSourceFile().getLineAndCharacterOfPosition(node.getStart()).line
+      if (!type.isUnion()) expected.push([line + 2, type.flags === ts.TypeFlags.Number])
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(project.getSourceFile(fileName))
+  const result = linter.verify(source, staticOop({parserOptions: {programs: [project]}}), fileName)
+  assert.deepEqual(select('no-redundant-option-check', result).map(d =>
+    [d.line, d.message.includes('true')]), expected)
+})
+
 test('nullable declarations require a path that can actually supply a missing value', () => {
   const source = [
     "import { Option as O } from 'static-oop-for-aot'",
@@ -440,6 +682,23 @@ function checkPropagation(source, expected, file = fileName) {
     expected.map(name => [name, '缺少覆盖 Failure 的 @throws 声明。']))
   assert.deepEqual(select('no-redundant-throws', result), [])
 }
+
+test('Option narrowing excludes only impossible paths from checked exceptions', () => {
+  checkPropagation(`
+    import { CheckedException, Option } from 'static-oop-for-aot'
+    class Failure extends CheckedException {}
+    function fail(): number { throw new Failure() }
+    class Reader {
+      absent(x: Option<number>) { if (x.isSome()) return; if (x.isSome()) fail() }
+      present(x: Option<number>) { if (x.isNone()) return; if (x.isNone()) fail() }
+      short(x: Option<number>) { return x.isSome() && x.isNone() && fail() }
+      tag(x: Option<number>) { if (x.isNone()) return; return x.tag === "Some" ? x.get() : fail() }
+      certain(x: Option<number>) { if (x.isNone()) return; if (x.isSome()) fail() }
+      changed(x: Option<number>, y: Option<number>) { if (x.isNone()) return; x = y; if (x.isNone()) fail() }
+      joined(x: Option<number>, flag: boolean) { if (flag && x.isNone()) return; if (x.isNone()) fail() }
+    }
+  `, ['certain', 'changed', 'joined'])
+})
 
 test('method contracts survive abstraction, overloads and concrete receiver narrowing', () => {
   checkPropagation(`

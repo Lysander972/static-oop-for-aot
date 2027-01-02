@@ -85,13 +85,16 @@ export class Expression {
     return Option.fromUndefined(table.get(key))
   }
 
+  public static isBoxedDeclaration(node: ts.Node): boolean {
+    return node.getSourceFile().fileName.replaceAll('\\', '/')
+      .endsWith('/@bloodyowl/boxed/dist/src/OptionResult.d.ts')
+  }
+
   public static boxedName(call: ts.CallExpression, checker: ts.TypeChecker): Option<string> {
     if (!ts.isPropertyAccessExpression(call.expression)) return Option.None()
     const declaration: Option<NonNullable<ts.Signature['declaration']>> =
       Expression.signatureDeclaration(call, checker)
-    if (declaration.isNone()) return Option.None()
-    const file: string = declaration.value.getSourceFile().fileName.replaceAll('\\', '/')
-    if (!file.endsWith('/@bloodyowl/boxed/dist/src/OptionResult.d.ts')) return Option.None()
+    if (declaration.isNone() || !Expression.isBoxedDeclaration(declaration.value)) return Option.None()
     return Option.Some(call.expression.name.text)
   }
 

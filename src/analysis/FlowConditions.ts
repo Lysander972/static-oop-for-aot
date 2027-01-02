@@ -1,5 +1,6 @@
 import { Option } from '../runtime/Boxed.js'
 import ts from 'typescript'
+import { OptionFlow } from './OptionFlow.js'
 import { Expression } from './Expression.js'
 import { ArrayEdit, type RestBinding } from './ArrayEdit.js'
 export interface Guard {
@@ -14,6 +15,7 @@ export interface FlowFact {
 /** A fact is reusable only while its source has a single value. */
 export class FlowConditions {
   private readonly checker: ts.TypeChecker
+  private readonly options: OptionFlow
   private readonly stable: Map<ts.Symbol, boolean> = new Map<ts.Symbol, boolean>()
   private readonly known: Map<ts.Symbol, boolean> = new Map<ts.Symbol, boolean>()
   private readonly arguments: Map<ts.Symbol, FlowFact> = new Map<ts.Symbol, FlowFact>()
@@ -21,6 +23,7 @@ export class FlowConditions {
 
   public constructor(checker: ts.TypeChecker) {
     this.checker = checker
+    this.options = new OptionFlow(checker)
   }
 
   public static selected(part: ts.Statement, truth: Option<boolean>): Option<ts.Statement> {
@@ -224,6 +227,8 @@ export class FlowConditions {
       if (inner.isNone()) return
       return inner.value
     }
+    const test: Option<boolean> = this.options.test(expression)
+    if (test.isSome()) return test.value
     if (expression.kind === ts.SyntaxKind.TrueKeyword) return true
     if (expression.kind === ts.SyntaxKind.FalseKeyword) return false
     if (ts.isConditionalExpression(expression)) {

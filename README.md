@@ -187,6 +187,21 @@ write is non-nullish. Both checks use the project's TypeScript types and run by
 default in typed mode. Each `??`, `??=` and `getOr(...)` call requires its own
 `@fallback` reason on the enclosing declaration.
 
+`static-oop/no-nested-option` rejects consecutive Option layers in both
+annotations and inferred results. Return an existing Option directly.
+When `lookup` returns an Option, use `item.flatMap(lookup)`.
+`Option<ReadonlyArray<Option<T>>>` is allowed because the collection and
+its elements have independent presence.
+
+`static-oop/no-redundant-option-check` reports an `isSome()`, `isNone()` or
+`tag` comparison whose result is already known. After
+`if (item.isNone()) return`, use `item.get()` or `item.value` directly.
+The rule follows TypeScript's flow type at each use, including short circuits,
+early exits, assignments and joins. It also recognizes definite factory results
+such as `Option.None()` and `Option.Some(0)` through constant bindings.
+This typed rule is enabled by default and can be disabled independently of
+`static-oop/no-redundant-option`.
+
 `static-oop/no-mutable-arrow-capture` requires effectively final bindings in
 arrow functions. Assign a local once on every path before creating the arrow.
 Reassigning it anywhere in its scope, including inside the arrow, is an error.
@@ -235,6 +250,12 @@ When passing or returning an object, preserve its method signatures. A method su
 Emitters can construct `new DispatchPlan(program.getTypeChecker(), sources)` once per program. `plan.isIntermediate(declaration)` identifies internal base classes used only for inheritance, types or ordinary `instanceof`. A constructor passed to a factory, exported, stored or constructed retains its inherited slots. The plan preserves the prototype chain and assumes the emitter has checked `StaticDispatch.violates`.
 
 ## Development
+
+Run `node --test test/option-fuzz.test.mjs` after building to test Option checks.
+The suite compares generated control flow with TypeScript's nullable types,
+factory outcomes with Boxed at runtime, and nested types with the generated
+layer counts. Set `OPTION_FUZZ_SEED` to an integer to explore another batch
+or replay the seed printed with a failure. The default seeds run in `npm test`.
 
 `npm run check` builds the plugin, checks the architecture with requirements-trace,
 lints the source with the local build and runs `npm run check:duplicates`.
